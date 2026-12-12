@@ -41,23 +41,6 @@ const uniquePreloadImages = Array.from(
 const currentUser = Astro.locals.user;
 const workspaceMode = Astro.locals.workspaceMode;
 const currentPath = Astro.url.pathname;
-
-const plerdySnippet = `<!-- BEGIN PLERDY CODE -->
-<script data-plerdy_code='1'>
-(function(w,d){
-  if(w.__plerdyCode)return;
-  w.__plerdyCode=1;
-  w._protocol=w.location.protocol=="https:"?"https://":"http://";
-  w._site_hash_code="13b77d16d897a04c3ecb158423f6dd00";
-  w._suid=84664;
-  var s=d.createElement("script");
-  s.async=true;
-  s.referrerPolicy="strict-origin-when-cross-origin";
-  s.src="https://a.plerdy.com/public/js/click/main.js?v="+Math.random();
-  d.head.appendChild(s);
-})(window,document);
-</script>
-<!-- END PLERDY CODE -->`;
 ---
 
 <!doctype html>
@@ -83,7 +66,6 @@ const plerdySnippet = `<!-- BEGIN PLERDY CODE -->
       href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
-    <Fragment set:html={plerdySnippet} />
   </head>
   <body>
     <a href="#main-content" class="skip-link no-print">Lewati ke konten utama</a>
