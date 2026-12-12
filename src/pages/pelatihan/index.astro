@@ -32,9 +32,13 @@ const courses = await getMediator().query<CourseSummary[]>({
     hasFreePreview,
   },
 } satisfies ListPublishedCoursesQuery);
+const catalogPreloadImages = courses.map((course, idx) => ({
+  href: course.thumbnailUrl,
+  priority: idx === 0 ? ('high' as const) : ('low' as const),
+}));
 ---
 
-<BaseLayout title="Katalog Pelatihan">
+<BaseLayout title="Katalog Pelatihan" preloadImages={catalogPreloadImages}>
   <section class="page-head arch-section">
     <div class="container arch-frame head-inner">
       <p class="mono head-kicker">Katalog Pelatihan Video</p>

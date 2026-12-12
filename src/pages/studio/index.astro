@@ -59,9 +59,16 @@ const [profile, bankAccounts, courses, ordersPage] = await Promise.all([
 if (!profile) {
   return Astro.redirect('/masuk?redirect=/studio');
 }
+const studioPreloadImages = courses.map((course) => ({
+  href: course.thumbnailUrl,
+  priority: 'low' as const,
+}));
 ---
 
-<BaseLayout title="Studio Creator & Verifikasi Pembayaran">
+<BaseLayout
+  title="Studio Creator & Verifikasi Pembayaran"
+  preloadImages={studioPreloadImages}
+>
   <section class="studio-head arch-section">
     <div class="container arch-frame studio-head-inner">
       <div>

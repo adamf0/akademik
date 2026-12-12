@@ -140,13 +140,14 @@
     </div>
   {:else}
     <div class="course-grid">
-      {#each courses as course (course.id)}
+      {#each courses as course, index (course.id)}
         <article class="course-card">
           <a href={`/pelatihan/${course.slug}`} class="card-media">
             <img
               src={course.thumbnailUrl}
               alt={`Ilustrasi pelatihan ${course.title}`}
-              loading="lazy"
+              fetchpriority={index === 0 ? 'high' : undefined}
+              decoding="async"
               width="640"
               height="400"
             />

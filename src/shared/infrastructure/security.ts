@@ -90,6 +90,16 @@ export function buildSessionCookieHeader(token: string, isSecure = false): strin
   return parts.join('; ');
 }
 
-export function buildClearSessionCookieHeader(): string {
-  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+export function buildClearSessionCookieHeader(isSecure = false): string {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isSecure) {
+    parts.push('Secure');
+  }
+  return parts.join('; ');
 }

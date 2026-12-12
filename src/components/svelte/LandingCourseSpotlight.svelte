@@ -180,7 +180,6 @@
           class="spotlight-stage-img"
           width="1200"
           height="675"
-          loading="lazy"
           decoding="async"
         />
         <div class="spotlight-scrim" aria-hidden="true"></div>

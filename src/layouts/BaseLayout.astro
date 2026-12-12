@@ -3,17 +3,40 @@ import '@/styles/global.css';
 import Header from '@/components/Header.astro';
 import Footer from '@/components/Footer.astro';
 
+export interface ImagePreloadItem {
+  href: string;
+  priority?: 'high' | 'low';
+}
+
 interface Props {
   title: string;
   description?: string;
   hideChrome?: boolean;
+  preloadImages?: Array<string | ImagePreloadItem>;
 }
 
 const {
   title,
   description = 'Cendekia: platform pelatihan video terstruktur, ramah di kantong, berkualitas tinggi, dengan sertifikat resmi untuk mahasiswa, dosen, dan lintas profesi.',
   hideChrome = false,
+  preloadImages = [],
 } = Astro.props;
+
+const uniquePreloadImages = Array.from(
+  preloadImages
+    .reduce<Map<string, ImagePreloadItem>>((acc, entry) => {
+      const item: ImagePreloadItem =
+        typeof entry === 'string' ? { href: entry } : entry;
+      const cleanHref = item.href.trim();
+      if (!cleanHref) return acc;
+      const existing = acc.get(cleanHref);
+      if (!existing || (item.priority === 'high' && existing.priority !== 'high')) {
+        acc.set(cleanHref, { href: cleanHref, priority: item.priority });
+      }
+      return acc;
+    }, new Map())
+    .values()
+);
 
 const currentUser = Astro.locals.user;
 const workspaceMode = Astro.locals.workspaceMode;
@@ -27,6 +50,16 @@ const currentPath = Astro.url.pathname;
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>{title} | Cendekia</title>
     <meta name="description" content={description} />
+    {
+      uniquePreloadImages.map((img) => (
+        <link
+          rel="preload"
+          as="image"
+          href={img.href}
+          fetchpriority={img.priority}
+        />
+      ))
+    }
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

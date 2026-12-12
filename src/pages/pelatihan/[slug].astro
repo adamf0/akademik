@@ -33,7 +33,11 @@ const { course, enrollment, pendingOrder, isOwnerOrAdmin } = state;
 const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
 ---
 
-<BaseLayout title={course.title} description={course.subtitle}>
+<BaseLayout
+  title={course.title}
+  description={course.subtitle}
+  preloadImages={[{ href: course.thumbnailUrl, priority: 'high' }]}
+>
   <section class="detail-hero arch-section">
     <div class="container arch-frame detail-hero-grid">
       <div class="detail-main-head">
@@ -81,6 +85,8 @@ const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
           <img
             src={course.thumbnailUrl}
             alt={`Sampul pelatihan ${course.title}`}
+            fetchpriority="high"
+            decoding="async"
             width="960"
             height="540"
           />

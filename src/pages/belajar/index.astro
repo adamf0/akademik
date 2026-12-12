@@ -52,9 +52,13 @@ const recommendedCourses =
         } satisfies ListPublishedCoursesQuery)
       ).slice(0, 3)
     : [];
+const learnerPreloadImages = items.map((item, idx) => ({
+  href: item.courseThumbnailUrl,
+  priority: idx === 0 ? ('high' as const) : ('low' as const),
+}));
 ---
 
-<BaseLayout title="Pelatihan Saya">
+<BaseLayout title="Pelatihan Saya" preloadImages={learnerPreloadImages}>
   <section class="page-head arch-section">
     <div class="container arch-frame head-row">
       <div>
@@ -137,12 +141,14 @@ const recommendedCourses =
           </div>
         ) : (
           <div class="learner-grid">
-            {items.map((item) => (
+            {items.map((item, idx) => (
               <article class="learner-card">
                 <div class="learner-media">
                   <img
                     src={item.courseThumbnailUrl}
                     alt={`Sampul pelatihan ${item.courseTitle}`}
+                    fetchpriority={idx === 0 ? 'high' : undefined}
+                    decoding="async"
                     width="480"
                     height="300"
                   />

@@ -161,9 +161,21 @@ const faqItems = [
     defaultOpen: false,
   },
 ];
+
+const landingPreloadImages = [
+  { href: '/images/illustrations/hero-learner-hexagon.jpg', priority: 'high' as const },
+  ...courses.map((course) => ({ href: course.thumbnailUrl, priority: 'low' as const })),
+  ...workflowSteps
+    .filter((step) => step.image)
+    .map((step) => ({ href: step.image, priority: 'low' as const })),
+  { href: '/images/illustrations/landing-faq-consultation.jpg', priority: 'low' as const },
+];
 ---
 
-<BaseLayout title="Pelatihan Video Terstruktur untuk Semua Kalangan">
+<BaseLayout
+  title="Pelatihan Video Terstruktur untuk Semua Kalangan"
+  preloadImages={landingPreloadImages}
+>
   <!-- Section 1: Monumental Swiss-Editorial Hero + Interactive Expanding Strip Gallery -->
   <section class="hero-editorial">
     <div class="landing-container hero-top-grid">
@@ -401,7 +413,6 @@ const faqItems = [
                     alt={step.alt}
                     width={step.width}
                     height={step.height}
-                    loading="lazy"
                     decoding="async"
                   />
                 )}
@@ -524,7 +535,6 @@ const faqItems = [
             alt="Diskusi profesional antara calon peserta dan perwakilan Cendekia mengenai kurikulum pelatihan video"
             width="1152"
             height="864"
-            loading="lazy"
             decoding="async"
           />
         </figure>
