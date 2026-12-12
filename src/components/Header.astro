@@ -1,0 +1,745 @@
+---
+import Icon from '@/components/icons/Icon.astro';
+import {
+  WORKSPACE_MODES,
+  type WorkspaceMode,
+} from '@/shared/constants/platform';
+import type { SessionPayload } from '@/shared/infrastructure/security';
+import { canManageCourses } from '@/modules/auth/domain/User';
+
+interface Props {
+  user: SessionPayload | null;
+  workspaceMode: WorkspaceMode;
+  currentPath: string;
+}
+
+const { user, workspaceMode, currentPath } = Astro.props;
+const isCreatorOrAdmin = user ? canManageCourses(user.role) : false;
+const isCreatorMode = isCreatorOrAdmin && workspaceMode === WORKSPACE_MODES.CREATOR;
+
+const navLinks = user
+  ? [
+      { href: '/pelatihan', label: 'Katalog Pelatihan' },
+      ...(isCreatorMode
+        ? [{ href: '/studio', label: 'Studio Creator' }]
+        : [{ href: '/belajar', label: 'Pelatihan Saya' }]),
+    ]
+  : [];
+
+function isCurrent(href: string): boolean {
+  if (href.includes('?')) {
+    return false;
+  }
+  return currentPath === href || (href !== '/' && currentPath.startsWith(`${href}/`));
+}
+---
+
+<header class="site-header no-print">
+  <div class="container header-inner">
+    <a href="/" class="brand-link" aria-label="Beranda Cendekia">
+      <span class="brand-emblem">
+        <Icon name="brand-mark" size={24} />
+      </span>
+      <span class="brand-text">
+        <span class="brand-name">Cendekia</span>
+        <span class="brand-sub">Akademi Video</span>
+      </span>
+    </a>
+
+    {
+      navLinks.length > 0 && (
+        <nav class="desktop-nav" aria-label="Navigasi utama">
+          <ul class="nav-list">
+            {navLinks.map((item) => (
+              <li>
+                <a
+                  href={item.href}
+                  class="nav-link"
+                  aria-current={isCurrent(item.href) ? 'page' : undefined}
+                >
+                  {item.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )
+    }
+
+    <div class="header-actions">
+      {
+        user ? (
+          <div class="user-menu">
+            <button
+              type="button"
+              id="account-menu-trigger"
+              class="user-pill"
+              aria-haspopup="menu"
+              aria-expanded="false"
+              {...({
+                commandfor: 'account-menu-popover',
+                command: 'toggle-popover',
+              } as Record<string, string>)}
+            >
+              <span class="user-pill-avatar" aria-hidden="true">
+                <Icon name="user-badge" size={16} />
+              </span>
+              <span class="user-name js-header-user-name">{user.fullName}</span>
+              <span class="user-pill-caret" aria-hidden="true">
+                <Icon name="chevron-down" size={14} />
+              </span>
+            </button>
+
+            <div id="account-menu-popover" class="account-popover" popover="auto">
+              <div class="account-popover-head">
+                <div class="account-popover-title-row">
+                  <strong class="js-header-user-name">{user.fullName}</strong>
+                  <span class="role-chip mono">{user.role}</span>
+                </div>
+                <span class="mono">{user.email}</span>
+              </div>
+              <hr aria-hidden="true" class="account-menu-sep" />
+              <div
+                class="account-menu-list"
+                aria-labelledby="account-menu-trigger"
+                {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
+              >
+                <a
+                  href="/profil"
+                  class="account-menu-item"
+                  aria-current={isCurrent('/profil') ? 'page' : undefined}
+                >
+                  <Icon name="user-badge" size={16} />
+                  <span>Data Pribadi</span>
+                </a>
+                {isCreatorOrAdmin && (
+                  <a
+                    href={isCreatorMode ? '/belajar' : '/studio'}
+                    class="account-menu-item"
+                  >
+                    <Icon name={isCreatorMode ? 'play-frame' : 'creator-studio'} size={16} />
+                    <span>{isCreatorMode ? 'Beralih ke Mode Peserta' : 'Buka Studio Creator'}</span>
+                  </a>
+                )}
+                <hr aria-hidden="true" class="account-menu-sep" />
+                <button
+                  type="button"
+                  class="account-menu-item account-menu-item--danger"
+                  id="logout-btn-desktop"
+                >
+                  <Icon name="logout-door" size={16} />
+                  <span>Keluar</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div class="auth-buttons">
+            <a href="/masuk" class="btn btn-secondary btn-sm">Masuk</a>
+            <a href="/daftar" class="btn btn-primary btn-sm">Daftar Akun</a>
+          </div>
+        )
+      }
+
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm mobile-menu-trigger"
+        id="mobile-menu-toggle"
+        aria-expanded="false"
+        aria-controls="mobile-nav-drawer"
+      >
+        <Icon name="menu-grid" size={18} />
+        <span>Menu</span>
+      </button>
+    </div>
+  </div>
+
+  <div id="mobile-nav-drawer" class="mobile-drawer" hidden>
+    <div class="container mobile-drawer-inner">
+      {
+        navLinks.length > 0 && (
+          <ul class="mobile-nav-list">
+            {navLinks.map((item) => (
+              <li>
+                <a
+                  href={item.href}
+                  class="mobile-nav-link"
+                  aria-current={isCurrent(item.href) ? 'page' : undefined}
+                >
+                  {item.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )
+      }
+
+      <div
+        class:list={[
+          'mobile-auth-block',
+          navLinks.length === 0 && 'mobile-auth-block--solo',
+        ]}
+      >
+        {
+          user ? (
+            <>
+              <div class="mobile-user-info">
+                <strong class="js-header-user-name">{user.fullName}</strong>
+                <span class="role-chip mono">{user.role}</span>
+              </div>
+              <a
+                href="/profil"
+                class="btn btn-secondary"
+                aria-current={isCurrent('/profil') ? 'page' : undefined}
+              >
+                <Icon name="user-badge" size={16} />
+                Data Pribadi
+              </a>
+              <button type="button" class="btn btn-secondary" id="logout-btn-mobile">
+                <Icon name="logout-door" size={16} />
+                Keluar
+              </button>
+            </>
+          ) : (
+            <>
+              <a href="/masuk" class="btn btn-secondary">Masuk</a>
+              <a href="/daftar" class="btn btn-primary">Daftar Akun</a>
+              <a href="/daftar?role=creator" class="btn btn-accent">Daftar sebagai Creator</a>
+            </>
+          )
+        }
+      </div>
+    </div>
+  </div>
+</header>
+
+<script>
+  const toggleBtn = document.getElementById('mobile-menu-toggle');
+  const drawer = document.getElementById('mobile-nav-drawer');
+
+  toggleBtn?.addEventListener('click', () => {
+    if (!drawer) return;
+    const isHidden = drawer.hasAttribute('hidden');
+    if (isHidden) {
+      drawer.removeAttribute('hidden');
+      toggleBtn.setAttribute('aria-expanded', 'true');
+    } else {
+      drawer.setAttribute('hidden', '');
+      toggleBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  // Account dropdown menu (Modern Web Guidance popover + invoker + keyboard fallback)
+  const trigger = document.getElementById('account-menu-trigger') as HTMLButtonElement | null;
+  const popover = document.getElementById('account-menu-popover') as HTMLElement | null;
+  const menuList = popover?.querySelector('.account-menu-list') as HTMLElement | null;
+
+  if (trigger && popover && menuList) {
+    const getMenuItems = () =>
+      Array.from(menuList.querySelectorAll<HTMLElement>('a, button')).filter(
+        (el) => !(el as HTMLButtonElement).disabled
+      );
+
+    let pointerOpened = false;
+    let enterOnOpen = false;
+
+    const positionFallback = () => {
+      if (CSS.supports('position-area: block-end')) return;
+      const rect = trigger.getBoundingClientRect();
+      const menuWidth = Math.max(popover.offsetWidth, 236);
+      const clampedLeft = Math.max(
+        12,
+        Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 12)
+      );
+      popover.style.left = `${clampedLeft}px`;
+      popover.style.top = `${rect.bottom + 8}px`;
+    };
+
+    // Fallback when browser lacks Invoker Commands (`commandfor`)
+    if (!('commandForElement' in HTMLButtonElement.prototype)) {
+      trigger.addEventListener('click', () => {
+        if (typeof popover.togglePopover === 'function') {
+          popover.togglePopover();
+        }
+      });
+    }
+
+    // Fallback when browser lacks native `focusgroup`
+    if (!('focusGroup' in HTMLElement.prototype)) {
+      menuList.setAttribute('role', 'menu');
+      for (const item of getMenuItems()) {
+        item.setAttribute('role', 'menuitem');
+      }
+      menuList.addEventListener(
+        'keydown',
+        (event) => {
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+          const items = getMenuItems();
+          if (items.length === 0) return;
+          const current = items.indexOf(document.activeElement as HTMLElement);
+          const next =
+            event.key === 'Home'
+              ? 0
+              : event.key === 'End'
+                ? items.length - 1
+                : current < 0
+                  ? 0
+                  : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+          event.preventDefault();
+          items[next].focus({ preventScroll: true });
+        },
+        true
+      );
+    }
+
+    trigger.addEventListener('pointerdown', () => {
+      pointerOpened = true;
+      enterOnOpen = false;
+    });
+
+    trigger.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        pointerOpened = false;
+        enterOnOpen = true;
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        pointerOpened = false;
+        enterOnOpen = true;
+        if (!popover.matches(':popover-open')) {
+          trigger.click();
+        } else {
+          getMenuItems()[0]?.focus({ preventScroll: true });
+        }
+      }
+    });
+
+    popover.addEventListener('toggle', (event) => {
+      const toggleEvent = event as ToggleEvent;
+      const isOpen = toggleEvent.newState === 'open';
+      trigger.setAttribute('aria-expanded', String(isOpen));
+      if (isOpen) {
+        positionFallback();
+        if (enterOnOpen && !pointerOpened) {
+          getMenuItems()[0]?.focus({ preventScroll: true });
+        }
+        enterOnOpen = false;
+        pointerOpened = false;
+      }
+    });
+
+    popover.addEventListener('keydown', (event) => {
+      if (event.key === 'Tab' && popover.matches(':popover-open')) {
+        popover.hidePopover();
+      }
+    });
+
+    document.addEventListener('focusin', (event) => {
+      const target = event.target as Node | null;
+      if (
+        popover.matches(':popover-open') &&
+        target &&
+        !popover.contains(target) &&
+        target !== trigger
+      ) {
+        popover.hidePopover();
+      }
+    });
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/';
+  }
+
+  document.getElementById('logout-btn-desktop')?.addEventListener('click', handleLogout);
+  document.getElementById('logout-btn-mobile')?.addEventListener('click', handleLogout);
+</script>
+
+<style>
+  .site-header {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 50;
+    background-color: var(--surface-canvas);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .header-inner {
+    min-height: var(--header-height);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+  }
+
+  .brand-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.7rem;
+    flex-shrink: 0;
+  }
+
+  .brand-emblem {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-md);
+    background-color: var(--surface-teal);
+    color: var(--accent-gold-dark);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.1;
+  }
+
+  .brand-name {
+    font-family: var(--font-display);
+    font-size: 1.32rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+    letter-spacing: -0.02em;
+  }
+
+  .brand-sub {
+    font-size: 0.72rem;
+    color: var(--ink-secondary);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .nav-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .nav-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0.4rem 0.85rem;
+    border-radius: var(--radius-md);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    position: relative;
+    transition: color var(--dur-fast) var(--ease-editorial), background-color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .nav-link:hover {
+    color: var(--ink-primary);
+    background-color: var(--surface-parchment);
+  }
+
+  .nav-link[aria-current='page'] {
+    color: var(--surface-teal);
+    font-weight: 700;
+    background-color: var(--surface-teal-soft);
+  }
+
+  .nav-link[aria-current='page']::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0.85rem;
+    inset-block-end: 6px;
+    height: 2px;
+    background-color: var(--accent-terracotta);
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+  }
+
+  .auth-buttons,
+  .user-menu {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+
+  .user-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 42px;
+    padding: 0.3rem 0.65rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+    background-color: transparent;
+    color: var(--ink-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-editorial),
+      border-color var(--dur-fast) var(--ease-editorial),
+      color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .user-pill:hover {
+    background-color: var(--surface-parchment);
+    border-color: var(--border-hairline);
+    color: var(--ink-primary);
+  }
+
+  .user-pill[aria-expanded='true'] {
+    background-color: var(--surface-parchment);
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+
+  .user-pill-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background-color: var(--surface-parchment);
+    color: var(--ink-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .user-pill:hover .user-pill-avatar,
+  .user-pill[aria-expanded='true'] .user-pill-avatar {
+    background-color: var(--surface-teal-soft);
+    color: var(--surface-teal);
+  }
+
+  .user-pill-caret {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-secondary);
+    transition: transform var(--dur-fast) var(--ease-editorial);
+  }
+
+  .user-pill[aria-expanded='true'] .user-pill-caret {
+    transform: rotate(180deg);
+    color: var(--surface-teal);
+  }
+
+  .user-name {
+    max-width: 155px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .account-popover-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .role-chip {
+    font-size: 0.68rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-teal-soft);
+    color: var(--surface-teal);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .account-popover {
+    min-width: 240px;
+    max-width: calc(100vw - 24px);
+    padding: 0.4rem;
+    background-color: var(--surface-paper);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-card);
+    color: var(--ink-primary);
+  }
+
+  @supports (position-area: block-end) {
+    .account-popover {
+      position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      inset: auto;
+      margin: 0.45rem 0 0;
+    }
+  }
+
+  @supports not (position-area: block-end) {
+    .account-popover {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .account-popover {
+      opacity: 0;
+      translate: 0 -0.25rem;
+      transition: opacity, translate, display, overlay;
+      transition-duration: 0.14s;
+      transition-behavior: allow-discrete;
+    }
+
+    .account-popover:popover-open {
+      opacity: 1;
+      translate: 0 0;
+      transition-duration: 0.1s;
+      @starting-style {
+        opacity: 0;
+        translate: 0 -0.25rem;
+      }
+    }
+  }
+
+  .account-popover-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: 0.5rem 0.65rem;
+  }
+
+  .account-popover-head strong {
+    font-size: var(--text-sm);
+    color: var(--ink-primary);
+  }
+
+  .account-popover-head span {
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .account-menu-sep {
+    border: 0;
+    border-block-start: 1px solid var(--border-hairline);
+    margin: 0.3rem 0;
+  }
+
+  .account-menu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+
+  .account-menu-item {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.5rem 0.65rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background-color: transparent;
+    color: var(--ink-primary);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-editorial), color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .account-menu-item:hover,
+  .account-menu-item:focus-visible {
+    background-color: var(--surface-parchment);
+    color: var(--surface-teal);
+  }
+
+  .account-menu-item[aria-current='page'] {
+    background-color: var(--surface-teal-soft);
+    color: var(--surface-teal);
+  }
+
+  .account-menu-item--danger {
+    color: var(--status-rejected);
+  }
+
+  .account-menu-item--danger:hover,
+  .account-menu-item--danger:focus-visible {
+    background-color: var(--status-rejected-bg);
+    color: var(--status-rejected);
+  }
+
+  .mobile-menu-trigger {
+    display: none;
+  }
+
+  .mobile-drawer {
+    border-block-start: 1px solid var(--border-hairline);
+    background-color: var(--surface-paper);
+  }
+
+  .mobile-drawer-inner {
+    padding-block: 1rem 1.35rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .mobile-nav-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .mobile-nav-link {
+    display: flex;
+    align-items: center;
+    min-height: 46px;
+    padding: 0.6rem 0.85rem;
+    border-radius: var(--radius-md);
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .mobile-nav-link[aria-current='page'] {
+    background-color: var(--surface-teal-soft);
+    color: var(--surface-teal);
+  }
+
+  .mobile-auth-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding-block-start: 0.85rem;
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .mobile-auth-block--solo {
+    padding-block-start: 0;
+    border-block-start: 0;
+  }
+
+  .mobile-user-info {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: var(--text-sm);
+    padding: 0.35rem 0;
+  }
+
+  @media (max-width: 960px) {
+    .desktop-nav,
+    .auth-buttons,
+    .user-menu {
+      display: none;
+    }
+
+    .mobile-menu-trigger {
+      display: inline-flex;
+    }
+  }
+</style>

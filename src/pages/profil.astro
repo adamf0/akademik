@@ -1,0 +1,97 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import ProfileEditor from '@/components/svelte/ProfileEditor.svelte';
+import { getMediator } from '@/mediator/bootstrap';
+import {
+  AUTH_QUERY_TYPES,
+  type GetUserByIdQuery,
+} from '@/modules/auth/application/AuthQueries';
+import { canManageCourses, type PublicUser } from '@/modules/auth/domain/User';
+import { WORKSPACE_MODES } from '@/shared/constants/platform';
+
+const user = Astro.locals.user;
+if (!user) {
+  return Astro.redirect('/masuk?redirect=/profil');
+}
+
+const profile = await getMediator().query<PublicUser | null>({
+  type: AUTH_QUERY_TYPES.GET_USER_BY_ID,
+  userId: user.userId,
+} satisfies GetUserByIdQuery);
+
+if (!profile) {
+  return Astro.redirect('/masuk?redirect=/profil');
+}
+
+const isCreatorMode =
+  canManageCourses(profile.role) &&
+  Astro.locals.workspaceMode === WORKSPACE_MODES.CREATOR;
+---
+
+<BaseLayout title="Data Pribadi">
+  <section class="profile-head arch-section">
+    <div class="container arch-frame profile-head-inner">
+      <div>
+        <p class="mono profile-kicker">Pengaturan Akun</p>
+        <h1>Data Pribadi</h1>
+        <p class="profile-sub">
+          Perbarui nama lengkap, kontak, profesi, domisili, dan ringkasan profil akun Cendekia Anda.
+        </p>
+      </div>
+      <div class="profile-head-actions">
+        {
+          isCreatorMode ? (
+            <a href="/studio" class="btn btn-secondary">Kembali ke Studio Creator</a>
+          ) : (
+            <a href="/belajar" class="btn btn-secondary">Kembali ke Pelatihan Saya</a>
+          )
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class="profile-body">
+    <div class="container arch-frame profile-body-inner">
+      <ProfileEditor client:load initialProfile={profile} />
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .profile-head {
+    background-color: var(--surface-parchment);
+  }
+
+  .profile-head-inner {
+    padding-block: 2.25rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .profile-kicker {
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent-terracotta);
+    font-weight: 600;
+    margin-block-end: 0.35rem;
+  }
+
+  .profile-head h1 {
+    font-size: var(--text-h2);
+    margin-block-end: 0.45rem;
+  }
+
+  .profile-sub {
+    color: var(--ink-secondary);
+    max-width: 58ch;
+    font-size: var(--text-sm);
+  }
+
+  .profile-body-inner {
+    padding-block: 2.25rem 4rem;
+  }
+</style>

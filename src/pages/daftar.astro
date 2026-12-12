@@ -1,0 +1,24 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import AuthForm from '@/components/svelte/AuthForm.svelte';
+
+if (Astro.locals.user) {
+  return Astro.redirect(
+    Astro.locals.user.role === 'LEARNER' ? '/belajar' : '/studio'
+  );
+}
+
+const defaultRoleCreator = Astro.url.searchParams.get('role') === 'creator';
+const rawRedirect = Astro.url.searchParams.get('redirect') || '';
+const redirectTo =
+  rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
+---
+
+<BaseLayout title="Daftar Akun">
+  <AuthForm
+    client:load
+    mode="register"
+    defaultRoleCreator={defaultRoleCreator}
+    redirectTo={redirectTo}
+  />
+</BaseLayout>

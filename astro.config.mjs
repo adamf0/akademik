@@ -1,21 +1,15 @@
 import { defineConfig } from 'astro/config';
 import node from '@astrojs/node';
-import tailwindcss from '@tailwindcss/vite';
+import svelte from '@astrojs/svelte';
 
-// https://astro.build/config
 export default defineConfig({
   output: 'server',
-  server: {
-    port: 4322,
-    host: '127.0.0.1',
-  },
   adapter: node({
     mode: 'standalone',
   }),
-  vite: {
-    plugins: [tailwindcss()],
-    ssr: {
-      noExternal: [],
-    },
+  integrations: [svelte()],
+  server: {
+    host: '127.0.0.1',
+    port: 4321,
   },
 });

@@ -1,0 +1,35 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import CertificateView from '@/components/svelte/CertificateView.svelte';
+import { getMediator } from '@/mediator/bootstrap';
+import {
+  ENROLLMENT_QUERY_TYPES,
+  type GetCertificateByCodeQuery,
+} from '@/modules/enrollment/application/EnrollmentQueries';
+import type { CertificateEntity } from '@/modules/enrollment/domain/Enrollment';
+
+const code = Astro.params.code || '';
+
+const certificate = await getMediator().query<CertificateEntity | null>({
+  type: ENROLLMENT_QUERY_TYPES.GET_CERTIFICATE_BY_CODE,
+  code,
+} satisfies GetCertificateByCodeQuery);
+
+if (!certificate) {
+  return new Response('Sertifikat tidak ditemukan', { status: 404 });
+}
+---
+
+<BaseLayout title={`Sertifikat ${certificate.recipientName}`}>
+  <section class="cert-section">
+    <div class="container arch-frame cert-inner">
+      <CertificateView client:load certificate={certificate} />
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .cert-inner {
+    padding-block: 2.5rem 4rem;
+  }
+</style>

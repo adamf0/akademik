@@ -1,0 +1,18 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import AuthForm from '@/components/svelte/AuthForm.svelte';
+
+if (Astro.locals.user) {
+  return Astro.redirect(
+    Astro.locals.user.role === 'LEARNER' ? '/belajar' : '/studio'
+  );
+}
+
+const rawRedirect = Astro.url.searchParams.get('redirect') || '';
+const redirectTo =
+  rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
+---
+
+<BaseLayout title="Masuk Akun">
+  <AuthForm client:load mode="login" redirectTo={redirectTo} />
+</BaseLayout>

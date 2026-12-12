@@ -1,33 +1,39 @@
 import type { APIRoute } from 'astro';
-import { db } from '../../../lib/db';
-import { createSession, verifyPassword } from '../../../lib/auth';
+import { z } from 'zod';
+import { getMediator } from '@/mediator/bootstrap';
+import {
+  AUTH_COMMAND_TYPES,
+  type AuthSessionResult,
+  type LoginUserCommand,
+} from '@/modules/auth/application/AuthCommands';
+import { buildSessionCookieHeader } from '@/shared/infrastructure/security';
+import { handleApiError, jsonResponse } from '@/presentation/httpHelpers';
 
-export const POST: APIRoute = async ({ request, cookies }) => {
+const loginSchema = z.object({
+  email: z.string().trim().email('Masukkan alamat email yang valid.'),
+  password: z.string().min(1, 'Kata sandi wajib diisi.'),
+});
+
+export const POST: APIRoute = async ({ request, url }) => {
   try {
-    const { email, password } = await request.json();
+    const body = loginSchema.parse(await request.json());
+    const result = await getMediator().send<AuthSessionResult>({
+      type: AUTH_COMMAND_TYPES.LOGIN_USER,
+      email: body.email,
+      password: body.password,
+    } satisfies LoginUserCommand);
 
-    if (!email || !password) {
-      return new Response(JSON.stringify({ success: false, message: 'Email dan password wajib diisi' }), { status: 400 });
-    }
-
-    const user = (await db.prepare('SELECT id, email, name, role, password_hash FROM users WHERE email = ?').get(email.toLowerCase().trim())) as any;
-
-    if (!user || !verifyPassword(password, user.password_hash)) {
-      return new Response(JSON.stringify({ success: false, message: 'Email atau password salah' }), { status: 401 });
-    }
-
-    createSession(cookies, user.id);
-
-    return new Response(JSON.stringify({
-      success: true,
-      message: 'Login berhasil',
-      role: user.role,
-      redirectUrl: user.role === 'admin' ? '/admin' : '/dashboard'
-    }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  } catch (err: any) {
-    return new Response(JSON.stringify({ success: false, message: err.message || 'Terjadi kesalahan sistem' }), { status: 500 });
+    return jsonResponse(
+      { user: result.user },
+      200,
+      {
+        'Set-Cookie': buildSessionCookieHeader(
+          result.sessionToken,
+          url.protocol === 'https:'
+        ),
+      }
+    );
+  } catch (error) {
+    return handleApiError(error);
   }
 };

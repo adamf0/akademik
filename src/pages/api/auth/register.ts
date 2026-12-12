@@ -1,59 +1,45 @@
 import type { APIRoute } from 'astro';
-import { db } from '../../../lib/db';
-import { hashPassword } from '../../../lib/seed';
-import { createSession } from '../../../lib/auth';
-import crypto from 'node:crypto';
+import { z } from 'zod';
+import { getMediator } from '@/mediator/bootstrap';
+import {
+  AUTH_COMMAND_TYPES,
+  type AuthSessionResult,
+  type RegisterUserCommand,
+} from '@/modules/auth/application/AuthCommands';
+import { buildSessionCookieHeader } from '@/shared/infrastructure/security';
+import { handleApiError, jsonResponse } from '@/presentation/httpHelpers';
 
-export const POST: APIRoute = async ({ request, cookies }) => {
+const registerSchema = z.object({
+  fullName: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter.').max(140),
+  email: z.string().trim().email('Format alamat email tidak valid.').max(180),
+  password: z.string().min(8, 'Kata sandi minimal 8 karakter.').max(100),
+  registerAsCreator: z.boolean().default(false),
+  professionLabel: z.string().trim().max(120).optional(),
+});
+
+export const POST: APIRoute = async ({ request, url }) => {
   try {
-    const { name, email, whatsapp, password } = await request.json();
+    const body = registerSchema.parse(await request.json());
+    const result = await getMediator().send<AuthSessionResult>({
+      type: AUTH_COMMAND_TYPES.REGISTER_USER,
+      fullName: body.fullName,
+      email: body.email,
+      password: body.password,
+      registerAsCreator: body.registerAsCreator,
+      professionLabel: body.professionLabel,
+    } satisfies RegisterUserCommand);
 
-    if (!name?.trim() || !email?.trim() || !password || String(password).length < 6) {
-      return new Response(
-        JSON.stringify({ success: false, message: 'Nama lengkap, email aktif, dan kata sandi (minimal 6 karakter) wajib diisi.' }),
-        { status: 400 }
-      );
-    }
-
-    const normalizedEmail = String(email).toLowerCase().trim();
-    const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(normalizedEmail);
-    if (existing) {
-      return new Response(
-        JSON.stringify({ success: false, message: 'Email ini sudah terdaftar. Silakan masuk menggunakan kata sandi Anda.' }),
-        { status: 409 }
-      );
-    }
-
-    const userId = 'user_' + crypto.randomBytes(4).toString('hex');
-    const now = new Date().toISOString();
-
-    await db.prepare(`
-      INSERT INTO users (id, email, name, password_hash, role, whatsapp, avatar, created_at)
-      VALUES (?, ?, ?, ?, 'student', ?, ?, ?)
-    `).run(
-      userId,
-      normalizedEmail,
-      String(name).trim(),
-      hashPassword(String(password)),
-      whatsapp ? String(whatsapp).trim() : '',
-      '/acre/social/fadli-digital.webp',
-      now
+    return jsonResponse(
+      { user: result.user },
+      201,
+      {
+        'Set-Cookie': buildSessionCookieHeader(
+          result.sessionToken,
+          url.protocol === 'https:'
+        ),
+      }
     );
-
-    createSession(cookies, userId);
-
-    return new Response(
-      JSON.stringify({
-        success: true,
-        message: 'Akun berhasil dibuat.',
-        redirectUrl: '/dashboard',
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } }
-    );
-  } catch (err: any) {
-    return new Response(
-      JSON.stringify({ success: false, message: err.message || 'Gagal mendaftarkan akun baru.' }),
-      { status: 500 }
-    );
+  } catch (error) {
+    return handleApiError(error);
   }
 };

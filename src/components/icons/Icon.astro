@@ -1,0 +1,28 @@
+---
+import { CENDEKIA_ICONS, type IconName } from '@/components/icons/iconPaths';
+
+interface Props {
+  name: IconName;
+  size?: number;
+  class?: string;
+}
+
+const { name, size = 20, class: className = '' } = Astro.props;
+const icon = CENDEKIA_ICONS[name];
+---
+
+<svg
+  width={size}
+  height={size}
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="square"
+  stroke-linejoin="miter"
+  aria-hidden="true"
+  class={className}
+>
+  <Fragment set:html={icon.accentShapes} />
+  <Fragment set:html={icon.strokePaths} />
+</svg>
