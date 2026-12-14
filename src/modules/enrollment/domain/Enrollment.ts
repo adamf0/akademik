@@ -195,10 +195,10 @@ export function assertCanVerifyPaymentOrder(
   actorRole: UserRole,
   courseCreatorId: number
 ): void {
-  if (actorRole === USER_ROLES.ADMIN) {
-    return;
-  }
-  if (actorRole === USER_ROLES.CREATOR && actorId === courseCreatorId) {
+  if (
+    (actorRole === USER_ROLES.ADMIN || actorRole === USER_ROLES.CREATOR) &&
+    actorId === courseCreatorId
+  ) {
     return;
   }
   throw new AppError(

@@ -36,6 +36,7 @@ export interface EnrollOrCreateOrderResult {
   enrollment: EnrollmentEntity | null;
   order: PaymentOrderEntity | null;
   emailLog: EmailLogEntity | null;
+  creatorEmailLog: EmailLogEntity | null;
 }
 
 export interface EnrollOrCreateOrderCommand extends IRequest<EnrollOrCreateOrderResult> {
@@ -79,6 +80,7 @@ export class EnrollOrCreateOrderHandler
         enrollment: existingEnrollment,
         order: null,
         emailLog: null,
+        creatorEmailLog: null,
       };
     }
 
@@ -102,6 +104,7 @@ export class EnrollOrCreateOrderHandler
         enrollment,
         order: null,
         emailLog: null,
+        creatorEmailLog: null,
       };
     }
 
@@ -146,6 +149,35 @@ export class EnrollOrCreateOrderHandler
         buyerEmail: buyer.email,
       }));
 
+    // Notify creator first on brand-new orders so buyer invoice stays the latest log for Email Tagihan preview
+    let creatorEmailLog: EmailLogEntity | null = null;
+    if (!existingPending) {
+      const creator = await this.userRepository.findById(course.creatorId);
+      if (creator?.email) {
+        const creatorMailResult = await this.mailerService.sendCreatorNewOrderEmail({
+          orderCode: order.orderCode,
+          creatorName: creator.fullName,
+          creatorEmail: creator.email,
+          buyerName: buyer.fullName,
+          buyerEmail: buyer.email,
+          courseTitle: course.title,
+          amountIdr: order.amountIdr,
+          bankName: order.bankName,
+          bankAccountNumber: order.bankAccountNumber,
+          bankAccountHolder: order.bankAccountHolder,
+          createdAt: order.createdAt,
+        });
+        creatorEmailLog = await this.emailLogRepository.create({
+          paymentOrderId: order.id,
+          recipientEmail: creator.email,
+          subject: creatorMailResult.subject,
+          htmlBody: creatorMailResult.htmlBody,
+          deliveryStatus: creatorMailResult.deliveryStatus,
+          errorMessage: creatorMailResult.errorMessage,
+        });
+      }
+    }
+
     const mailResult = await this.mailerService.sendPaymentInvoiceEmail({
       orderCode: order.orderCode,
       buyerName: buyer.fullName,
@@ -178,12 +210,18 @@ export class EnrollOrCreateOrderHandler
         latestEmailDeliveryStatus: emailLog.deliveryStatus,
       },
       emailLog,
+      creatorEmailLog,
     };
   }
 }
 
-export interface VerifyPaymentOrderCommand
-  extends IRequest<{ order: PaymentOrderEntity; enrollment: EnrollmentEntity }> {
+export interface VerifyPaymentOrderResult {
+  order: PaymentOrderEntity;
+  enrollment: EnrollmentEntity;
+  emailLog: EmailLogEntity;
+}
+
+export interface VerifyPaymentOrderCommand extends IRequest<VerifyPaymentOrderResult> {
   readonly type: typeof ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER;
   actorId: number;
   actorRole: UserRole;
@@ -192,17 +230,15 @@ export interface VerifyPaymentOrderCommand
 }
 
 export class VerifyPaymentOrderHandler
-  implements
-    IRequestHandler<
-      VerifyPaymentOrderCommand,
-      { order: PaymentOrderEntity; enrollment: EnrollmentEntity }
-    >
+  implements IRequestHandler<VerifyPaymentOrderCommand, VerifyPaymentOrderResult>
 {
-  constructor(private readonly enrollmentRepository: IEnrollmentRepository) {}
+  constructor(
+    private readonly enrollmentRepository: IEnrollmentRepository,
+    private readonly emailLogRepository: IEmailLogRepository,
+    private readonly mailerService: IMailerService
+  ) {}
 
-  async handle(
-    command: VerifyPaymentOrderCommand
-  ): Promise<{ order: PaymentOrderEntity; enrollment: EnrollmentEntity }> {
+  async handle(command: VerifyPaymentOrderCommand): Promise<VerifyPaymentOrderResult> {
     const order = await this.enrollmentRepository.findPaymentOrderById(command.orderId);
     if (!order) {
       throw new AppError('Pesanan pembayaran tidak ditemukan.', 404, 'ORDER_NOT_FOUND');
@@ -210,12 +246,29 @@ export class VerifyPaymentOrderHandler
 
     assertCanVerifyPaymentOrder(command.actorId, command.actorRole, order.creatorId);
 
+    if (order.status === PAYMENT_STATUSES.VERIFIED) {
+      throw new AppError(
+        'Pesanan ini sudah diverifikasi sebelumnya.',
+        400,
+        'ORDER_ALREADY_VERIFIED'
+      );
+    }
+    if (order.status === PAYMENT_STATUSES.CANCELLED) {
+      throw new AppError(
+        'Pesanan yang sudah dibatalkan tidak dapat diverifikasi.',
+        400,
+        'ORDER_ALREADY_CANCELLED'
+      );
+    }
+
+    const note =
+      command.verificationNote?.trim() || 'Transfer bank telah diverifikasi secara manual.';
+
     const updatedOrder = await this.enrollmentRepository.updatePaymentOrderStatus({
       orderId: order.id,
       status: PAYMENT_STATUSES.VERIFIED,
       verifiedBy: command.actorId,
-      verificationNote:
-        command.verificationNote?.trim() || 'Transfer bank telah diverifikasi secara manual.',
+      verificationNote: note,
     });
 
     const enrollment = await this.enrollmentRepository.createEnrollment({
@@ -225,11 +278,48 @@ export class VerifyPaymentOrderHandler
       accessType: ENROLLMENT_ACCESS_TYPES.PAID_VERIFIED,
     });
 
-    return { order: updatedOrder, enrollment };
+    const mailResult = await this.mailerService.sendPaymentVerifiedEmail({
+      orderCode: updatedOrder.orderCode,
+      buyerName: updatedOrder.buyerName,
+      buyerEmail: updatedOrder.buyerEmail,
+      courseTitle: updatedOrder.courseTitle,
+      courseSlug: updatedOrder.courseSlug,
+      creatorName: updatedOrder.creatorName,
+      amountIdr: updatedOrder.amountIdr,
+      bankName: updatedOrder.bankName,
+      bankAccountNumber: updatedOrder.bankAccountNumber,
+      bankAccountHolder: updatedOrder.bankAccountHolder,
+      verificationNote: note,
+      processedAt: updatedOrder.verifiedAt ?? new Date(),
+    });
+
+    const emailLog = await this.emailLogRepository.create({
+      paymentOrderId: updatedOrder.id,
+      recipientEmail: updatedOrder.buyerEmail,
+      subject: mailResult.subject,
+      htmlBody: mailResult.htmlBody,
+      deliveryStatus: mailResult.deliveryStatus,
+      errorMessage: mailResult.errorMessage,
+    });
+
+    return {
+      order: {
+        ...updatedOrder,
+        latestEmailLogId: emailLog.id,
+        latestEmailDeliveryStatus: emailLog.deliveryStatus,
+      },
+      enrollment,
+      emailLog,
+    };
   }
 }
 
-export interface RejectPaymentOrderCommand extends IRequest<PaymentOrderEntity> {
+export interface RejectPaymentOrderResult {
+  order: PaymentOrderEntity;
+  emailLog: EmailLogEntity;
+}
+
+export interface RejectPaymentOrderCommand extends IRequest<RejectPaymentOrderResult> {
   readonly type: typeof ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER;
   actorId: number;
   actorRole: UserRole;
@@ -238,11 +328,15 @@ export interface RejectPaymentOrderCommand extends IRequest<PaymentOrderEntity> 
 }
 
 export class RejectPaymentOrderHandler
-  implements IRequestHandler<RejectPaymentOrderCommand, PaymentOrderEntity>
+  implements IRequestHandler<RejectPaymentOrderCommand, RejectPaymentOrderResult>
 {
-  constructor(private readonly enrollmentRepository: IEnrollmentRepository) {}
+  constructor(
+    private readonly enrollmentRepository: IEnrollmentRepository,
+    private readonly emailLogRepository: IEmailLogRepository,
+    private readonly mailerService: IMailerService
+  ) {}
 
-  async handle(command: RejectPaymentOrderCommand): Promise<PaymentOrderEntity> {
+  async handle(command: RejectPaymentOrderCommand): Promise<RejectPaymentOrderResult> {
     const order = await this.enrollmentRepository.findPaymentOrderById(command.orderId);
     if (!order) {
       throw new AppError('Pesanan pembayaran tidak ditemukan.', 404, 'ORDER_NOT_FOUND');
@@ -257,14 +351,56 @@ export class RejectPaymentOrderHandler
         'ORDER_ALREADY_VERIFIED'
       );
     }
+    if (order.status === PAYMENT_STATUSES.CANCELLED) {
+      throw new AppError(
+        'Pesanan ini sudah dibatalkan sebelumnya.',
+        400,
+        'ORDER_ALREADY_CANCELLED'
+      );
+    }
 
-    return this.enrollmentRepository.updatePaymentOrderStatus({
+    const note =
+      command.verificationNote?.trim() || 'Pesanan dibatalkan (dana transfer tidak diterima).';
+
+    const updatedOrder = await this.enrollmentRepository.updatePaymentOrderStatus({
       orderId: order.id,
       status: PAYMENT_STATUSES.CANCELLED,
       verifiedBy: command.actorId,
-      verificationNote:
-        command.verificationNote?.trim() || 'Pesanan dibatalkan (dana transfer tidak diterima).',
+      verificationNote: note,
     });
+
+    const mailResult = await this.mailerService.sendPaymentRejectedEmail({
+      orderCode: updatedOrder.orderCode,
+      buyerName: updatedOrder.buyerName,
+      buyerEmail: updatedOrder.buyerEmail,
+      courseTitle: updatedOrder.courseTitle,
+      courseSlug: updatedOrder.courseSlug,
+      creatorName: updatedOrder.creatorName,
+      amountIdr: updatedOrder.amountIdr,
+      bankName: updatedOrder.bankName,
+      bankAccountNumber: updatedOrder.bankAccountNumber,
+      bankAccountHolder: updatedOrder.bankAccountHolder,
+      verificationNote: note,
+      processedAt: updatedOrder.verifiedAt ?? new Date(),
+    });
+
+    const emailLog = await this.emailLogRepository.create({
+      paymentOrderId: updatedOrder.id,
+      recipientEmail: updatedOrder.buyerEmail,
+      subject: mailResult.subject,
+      htmlBody: mailResult.htmlBody,
+      deliveryStatus: mailResult.deliveryStatus,
+      errorMessage: mailResult.errorMessage,
+    });
+
+    return {
+      order: {
+        ...updatedOrder,
+        latestEmailLogId: emailLog.id,
+        latestEmailDeliveryStatus: emailLog.deliveryStatus,
+      },
+      emailLog,
+    };
   }
 }
 

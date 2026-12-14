@@ -1,6 +1,5 @@
 import {
   PAYMENT_ORDERS_PAGE_SIZE,
-  USER_ROLES,
   type UserRole,
 } from '@/shared/constants/platform';
 import { AppError } from '@/shared/domain/AppError';
@@ -78,8 +77,9 @@ export class GetClassroomStateHandler
     const totalLessons = course.modules.reduce((sum, mod) => sum + mod.lessons.length, 0);
     const isOwnerOrAdmin =
       query.userId !== null &&
-      (query.userRole === USER_ROLES.ADMIN ||
-        (query.userRole === USER_ROLES.CREATOR && course.creatorId === query.userId));
+      query.userRole !== null &&
+      canManageCourses(query.userRole) &&
+      course.creatorId === query.userId;
 
     if (!query.userId) {
       if (course.deletedAt) {
@@ -159,9 +159,8 @@ export class ListPaymentOrdersHandler
         'CREATOR_REQUIRED'
       );
     }
-    const creatorFilter = query.actorRole === USER_ROLES.ADMIN ? null : query.actorId;
     return this.enrollmentRepository.listPaymentOrdersPaginated({
-      creatorId: creatorFilter,
+      creatorId: query.actorId,
       status: query.status ?? 'ALL',
       page: query.page ?? 1,
       pageSize: query.pageSize ?? PAYMENT_ORDERS_PAGE_SIZE,
@@ -190,9 +189,7 @@ export class GetEmailLogByOrderHandler
       throw new AppError('Pesanan tidak ditemukan.', 404, 'ORDER_NOT_FOUND');
     }
     const isAllowed =
-      query.actorRole === USER_ROLES.ADMIN ||
-      order.creatorId === query.actorId ||
-      order.userId === query.actorId;
+      order.creatorId === query.actorId || order.userId === query.actorId;
     if (!isAllowed) {
       throw new AppError('Anda tidak berhak melihat email pesanan ini.', 403, 'FORBIDDEN');
     }

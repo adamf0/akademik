@@ -22,12 +22,21 @@ import {
   calculateProgressPercent,
   canWatchLesson,
   type CertificateEntity,
-  type EnrollmentEntity,
+  type EmailLogEntity,
+  type IEmailLogRepository,
+  type IEnrollmentRepository,
   type LearnerCourseSummary,
   type PaginatedPaymentOrdersResult,
   type PaymentOrderEntity,
 } from '../src/modules/enrollment/domain/Enrollment';
-import { renderPaymentInvoiceEmailHtml } from '../src/shared/infrastructure/mailer';
+import {
+  renderCreatorNewOrderEmailHtml,
+  renderPaymentInvoiceEmailHtml,
+  renderPaymentRejectedEmailHtml,
+  renderPaymentVerifiedEmailHtml,
+  type IMailerService,
+  type PaymentStatusEmailData,
+} from '../src/shared/infrastructure/mailer';
 import {
   createSessionToken,
   verifySessionToken,
@@ -50,7 +59,9 @@ import {
 } from '../src/shared/utils/formatters';
 import {
   DEFAULT_COURSE_THUMBNAIL,
+  EMAIL_DELIVERY_STATUSES,
   INDONESIAN_BANKS,
+  PAYMENT_STATUSES,
   PRICING_TYPES,
   USER_ROLES,
 } from '../src/shared/constants/platform';
@@ -87,18 +98,23 @@ import {
 import type { CreatorBankAccountEntity } from '../src/modules/course/domain/Course';
 import {
   ENROLLMENT_COMMAND_TYPES,
+  RejectPaymentOrderHandler,
+  VerifyPaymentOrderHandler,
   type CompleteLessonCommand,
   type CompleteLessonResult,
   type EnrollOrCreateOrderCommand,
   type EnrollOrCreateOrderResult,
   type RejectPaymentOrderCommand,
+  type RejectPaymentOrderResult,
   type VerifyPaymentOrderCommand,
+  type VerifyPaymentOrderResult,
 } from '../src/modules/enrollment/application/EnrollmentCommands';
 import {
   ENROLLMENT_QUERY_TYPES,
   type ClassroomStateResult,
   type GetCertificateByCodeQuery,
   type GetClassroomStateQuery,
+  type GetEmailLogByOrderQuery,
   type ListLearnerDashboardQuery,
   type ListPaymentOrdersQuery,
 } from '../src/modules/enrollment/application/EnrollmentQueries';
@@ -129,9 +145,10 @@ describe('Domain Rules — Course & Pricing', () => {
     assert.equal(normalizeCoursePricing(PRICING_TYPES.FREE, 50000, null), 0);
   });
 
-  it('enforces course management ownership and admin override', () => {
+  it('enforces strict course management ownership for creator and admin', () => {
     assert.doesNotThrow(() => assertCanManageCourse(10, USER_ROLES.CREATOR, 10));
-    assert.doesNotThrow(() => assertCanManageCourse(1, USER_ROLES.ADMIN, 10));
+    assert.doesNotThrow(() => assertCanManageCourse(1, USER_ROLES.ADMIN, 1));
+    assert.throws(() => assertCanManageCourse(1, USER_ROLES.ADMIN, 10));
     assert.throws(() => assertCanManageCourse(11, USER_ROLES.CREATOR, 10));
     assert.throws(() => assertCanManageCourse(10, USER_ROLES.LEARNER, 10));
   });
@@ -202,9 +219,10 @@ describe('Domain Rules — Video Access & Payment Verification', () => {
     );
   });
 
-  it('allows only course owner creator or admin to verify manual payments', () => {
+  it('allows only the course owner (creator or admin) to verify manual payments', () => {
     assert.doesNotThrow(() => assertCanVerifyPaymentOrder(5, USER_ROLES.CREATOR, 5));
-    assert.doesNotThrow(() => assertCanVerifyPaymentOrder(1, USER_ROLES.ADMIN, 5));
+    assert.doesNotThrow(() => assertCanVerifyPaymentOrder(1, USER_ROLES.ADMIN, 1));
+    assert.throws(() => assertCanVerifyPaymentOrder(1, USER_ROLES.ADMIN, 5));
     assert.throws(() => assertCanVerifyPaymentOrder(6, USER_ROLES.CREATOR, 5));
   });
 
@@ -381,6 +399,191 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     assert.ok(html.includes('Desain Sistem Modular'));
     assert.ok(!html.includes('<script>alert(1)</script>'));
     assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
+  });
+
+  it('renders escaped HTML emails for verified (ACC) and rejected (Cancel) payment orders', () => {
+    const baseData: PaymentStatusEmailData = {
+      orderCode: 'CDK-20261214-751D',
+      buyerName: 'Adam <img src=x>',
+      buyerEmail: 'adam@example.com',
+      courseTitle: 'Analisis Data & Riset',
+      courseSlug: 'analisis-data-riset',
+      creatorName: 'Dr. Larasati Wibowo',
+      amountIdr: 95000,
+      bankName: 'Bank Mandiri',
+      bankAccountNumber: '1330028491024',
+      bankAccountHolder: 'Larasati Wibowo',
+      verificationNote: 'Catatan <script>bad()</script> verifikasi.',
+      processedAt: new Date('2026-12-14T13:55:00Z'),
+    };
+
+    const verifiedHtml = renderPaymentVerifiedEmailHtml(baseData);
+    assert.ok(verifiedHtml.includes('SUDAH DIBAYAR (ACC)'));
+    assert.ok(verifiedHtml.includes('CDK-20261214-751D'));
+    assert.ok(verifiedHtml.includes('/belajar/analisis-data-riset'));
+    assert.ok(verifiedHtml.includes('Mulai Belajar Sekarang'));
+    assert.ok(!verifiedHtml.includes('<script>bad()</script>'));
+    assert.ok(verifiedHtml.includes('&lt;img src=x&gt;'));
+
+    const rejectedHtml = renderPaymentRejectedEmailHtml(baseData);
+    assert.ok(rejectedHtml.includes('DIBATALKAN / DITOLAK'));
+    assert.ok(rejectedHtml.includes('CDK-20261214-751D'));
+    assert.ok(rejectedHtml.includes('/pelatihan/analisis-data-riset'));
+    assert.ok(rejectedHtml.includes('Catatan &lt;script&gt;bad()&lt;/script&gt; verifikasi.'));
+
+    const creatorHtml = renderCreatorNewOrderEmailHtml({
+      orderCode: 'CDK-20261214-751D',
+      creatorName: 'Dr. Larasati <svg>',
+      creatorEmail: 'larasati@example.com',
+      buyerName: 'Adam Furqon',
+      buyerEmail: 'adam@example.com',
+      courseTitle: 'Analisis Data & Riset',
+      amountIdr: 95000,
+      bankName: 'Bank Mandiri',
+      bankAccountNumber: '1330028491024',
+      bankAccountHolder: 'Larasati Wibowo',
+      createdAt: new Date('2026-12-14T13:55:00Z'),
+    });
+    assert.ok(creatorHtml.includes('MENUNGGU VERIFIKASI TRANSFER'));
+    assert.ok(creatorHtml.includes('CDK-20261214-751D'));
+    assert.ok(creatorHtml.includes('adam@example.com'));
+    assert.ok(creatorHtml.includes('1330028491024'));
+    assert.ok(creatorHtml.includes('/studio'));
+    assert.ok(!creatorHtml.includes('<svg>'));
+    assert.ok(creatorHtml.includes('&lt;svg&gt;'));
+  });
+
+  it('dispatches mailer notifications and persists email logs when verifying or rejecting an order', async () => {
+    const baseOrder: PaymentOrderEntity = {
+      id: 77,
+      orderCode: 'CDK-20261214-MOCK',
+      userId: 12,
+      courseId: 5,
+      courseTitle: 'Pelatihan Uji Mailer',
+      courseSlug: 'pelatihan-uji-mailer',
+      creatorId: 3,
+      creatorName: 'Creator Mock',
+      amountIdr: 95000,
+      bankName: 'Bank Mandiri',
+      bankAccountNumber: '1330028491024',
+      bankAccountHolder: 'Creator Mock',
+      buyerName: 'Peserta Mock',
+      buyerEmail: 'peserta@example.com',
+      status: PAYMENT_STATUSES.PENDING,
+      expiresAt: null,
+      verificationNote: null,
+      verifiedBy: null,
+      verifiedAt: null,
+      createdAt: new Date(),
+      latestEmailLogId: null,
+      latestEmailDeliveryStatus: null,
+    };
+
+    let currentOrder: PaymentOrderEntity = { ...baseOrder };
+    const sentEvents: Array<{ kind: 'verified' | 'rejected'; to: string; note: string }> = [];
+    const savedLogs: EmailLogEntity[] = [];
+
+    const repoStub = {
+      findPaymentOrderById: async () => currentOrder,
+      updatePaymentOrderStatus: async (input: {
+        orderId: number;
+        status: PaymentOrderEntity['status'];
+        verifiedBy: number;
+        verificationNote: string | null;
+      }) => {
+        currentOrder = {
+          ...currentOrder,
+          status: input.status,
+          verifiedBy: input.verifiedBy,
+          verifiedAt: new Date(),
+          verificationNote: input.verificationNote,
+        };
+        return currentOrder;
+      },
+      createEnrollment: async () => ({
+        id: 1,
+        userId: baseOrder.userId,
+        courseId: baseOrder.courseId,
+        paymentOrderId: baseOrder.id,
+        accessType: 'PAID_VERIFIED' as const,
+        enrolledAt: new Date(),
+        completedAt: null,
+      }),
+    } as unknown as IEnrollmentRepository;
+
+    const emailRepoStub = {
+      create: async (input: Parameters<IEmailLogRepository['create']>[0]) => {
+        const log: EmailLogEntity = {
+          id: savedLogs.length + 1,
+          ...input,
+          createdAt: new Date(),
+        };
+        savedLogs.push(log);
+        return log;
+      },
+    } as unknown as IEmailLogRepository;
+
+    const mailerStub: IMailerService = {
+      sendPaymentInvoiceEmail: async () => {
+        throw new Error('unexpected invoice call');
+      },
+      sendCreatorNewOrderEmail: async () => {
+        throw new Error('unexpected creator new-order call');
+      },
+      sendPaymentVerifiedEmail: async (data) => {
+        sentEvents.push({ kind: 'verified', to: data.buyerEmail, note: data.verificationNote });
+        return {
+          subject: `Verified ${data.orderCode}`,
+          htmlBody: renderPaymentVerifiedEmailHtml(data),
+          deliveryStatus: EMAIL_DELIVERY_STATUSES.SENT,
+          errorMessage: null,
+        };
+      },
+      sendPaymentRejectedEmail: async (data) => {
+        sentEvents.push({ kind: 'rejected', to: data.buyerEmail, note: data.verificationNote });
+        return {
+          subject: `Rejected ${data.orderCode}`,
+          htmlBody: renderPaymentRejectedEmailHtml(data),
+          deliveryStatus: EMAIL_DELIVERY_STATUSES.SENT,
+          errorMessage: null,
+        };
+      },
+    };
+
+    const verifyHandler = new VerifyPaymentOrderHandler(repoStub, emailRepoStub, mailerStub);
+    const verified = await verifyHandler.handle({
+      type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
+      actorId: 3,
+      actorRole: USER_ROLES.CREATOR,
+      orderId: baseOrder.id,
+      verificationNote: 'Mutasi cocok',
+    });
+    assert.equal(verified.emailLog.deliveryStatus, EMAIL_DELIVERY_STATUSES.SENT);
+    assert.equal(verified.order.latestEmailDeliveryStatus, EMAIL_DELIVERY_STATUSES.SENT);
+    assert.deepEqual(sentEvents[0], {
+      kind: 'verified',
+      to: 'peserta@example.com',
+      note: 'Mutasi cocok',
+    });
+
+    // Reset to PENDING and test rejection email dispatch
+    currentOrder = { ...baseOrder };
+    const rejectHandler = new RejectPaymentOrderHandler(repoStub, emailRepoStub, mailerStub);
+    const rejected = await rejectHandler.handle({
+      type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
+      actorId: 3,
+      actorRole: USER_ROLES.CREATOR,
+      orderId: baseOrder.id,
+      verificationNote: 'Dana belum masuk',
+    });
+    assert.equal(rejected.emailLog.deliveryStatus, EMAIL_DELIVERY_STATUSES.SENT);
+    assert.equal(rejected.order.latestEmailDeliveryStatus, EMAIL_DELIVERY_STATUSES.SENT);
+    assert.deepEqual(sentEvents[1], {
+      kind: 'rejected',
+      to: 'peserta@example.com',
+      note: 'Dana belum masuk',
+    });
+    assert.equal(savedLogs.length, 2);
   });
 });
 
@@ -600,6 +803,31 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     assert.equal(checkout.order.bankName, 'Bank Syariah Indonesia (BSI)');
     assert.equal(checkout.order.bankAccountNumber, '7190028831');
     assert.ok(checkout.emailLog?.htmlBody.includes('7190028831'));
+    assert.ok(checkout.creatorEmailLog);
+    assert.equal(checkout.creatorEmailLog.recipientEmail, creatorReg.user.email);
+    assert.ok(checkout.creatorEmailLog.subject.includes('Pesanan Baru'));
+    assert.ok(checkout.creatorEmailLog.htmlBody.includes(learnerReg.user.email));
+    assert.ok(checkout.creatorEmailLog.htmlBody.includes('7190028831'));
+    assert.ok(checkout.creatorEmailLog.htmlBody.includes('/studio'));
+
+    // Buyer invoice remains the latest email log for Email Tagihan preview
+    const latestPendingEmail = await mediator.query<EmailLogEntity | null>({
+      type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
+      actorId: creatorReg.user.id,
+      actorRole: creatorReg.user.role,
+      orderId: checkout.order.id,
+    } satisfies GetEmailLogByOrderQuery);
+    assert.equal(latestPendingEmail?.id, checkout.emailLog?.id);
+
+    // Repeating checkout on the same existing PENDING order does not spam creator again
+    const repeatCheckout = await mediator.send<EnrollOrCreateOrderResult>({
+      type: ENROLLMENT_COMMAND_TYPES.ENROLL_OR_CREATE_ORDER,
+      userId: learnerReg.user.id,
+      courseId: course.id,
+      selectedBankAccountNumber: secondBank.accountNumber,
+    } satisfies EnrollOrCreateOrderCommand);
+    assert.equal(repeatCheckout.order?.id, checkout.order.id);
+    assert.equal(repeatCheckout.creatorEmailLog, null);
 
     // Verify deleting primary bank promotes remaining bank cleanly
     await mediator.send<{ deleted: true }>({
@@ -628,11 +856,8 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
       /verifikasi manual/i
     );
 
-    // 7. Creator manually verifies payment -> unlocks full course enrollment
-    const verified = await mediator.send<{
-      order: PaymentOrderEntity;
-      enrollment: EnrollmentEntity;
-    }>({
+    // 7. Creator manually verifies payment -> unlocks full course enrollment + logs ACC email
+    const verified = await mediator.send<VerifyPaymentOrderResult>({
       type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
       actorId: creatorReg.user.id,
       actorRole: creatorReg.user.role,
@@ -641,6 +866,32 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     } satisfies VerifyPaymentOrderCommand);
     assert.equal(verified.order.status, 'VERIFIED');
     assert.equal(verified.enrollment.accessType, 'PAID_VERIFIED');
+    assert.equal(verified.emailLog.recipientEmail, learnerReg.user.email);
+    assert.ok(verified.emailLog.subject.includes('Pembayaran Terverifikasi'));
+    assert.ok(verified.emailLog.htmlBody.includes('Transfer BNI cocok'));
+    assert.ok(verified.emailLog.htmlBody.includes(`/belajar/${course.slug}`));
+    assert.equal(verified.order.latestEmailLogId, verified.emailLog.id);
+
+    const latestVerifiedEmail = await mediator.query<EmailLogEntity | null>({
+      type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
+      actorId: creatorReg.user.id,
+      actorRole: creatorReg.user.role,
+      orderId: checkout.order.id,
+    } satisfies GetEmailLogByOrderQuery);
+    assert.equal(latestVerifiedEmail?.id, verified.emailLog.id);
+
+    // Re-verifying an already verified order is rejected cleanly without duplicate email
+    const verifiedOrderId = checkout.order.id;
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
+          actorId: creatorReg.user.id,
+          actorRole: creatorReg.user.role,
+          orderId: verifiedOrderId,
+        } satisfies VerifyPaymentOrderCommand),
+      /sudah diverifikasi/i
+    );
 
     // 8. Buyer finishes all lessons -> Certificate automatically issued!
     const step1 = await mediator.send<CompleteLessonResult>({
@@ -687,14 +938,40 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     } satisfies EnrollOrCreateOrderCommand);
     assert.ok(cancelCheckout.order);
 
-    const cancelledOrder = await mediator.send<PaymentOrderEntity>({
+    const cancelled = await mediator.send<RejectPaymentOrderResult>({
       type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
       actorId: creatorReg.user.id,
       actorRole: creatorReg.user.role,
       orderId: cancelCheckout.order.id,
       verificationNote: 'Dibatalkan oleh creator uji',
     } satisfies RejectPaymentOrderCommand);
-    assert.equal(cancelledOrder.status, 'CANCELLED');
+    assert.equal(cancelled.order.status, 'CANCELLED');
+    assert.equal(cancelled.emailLog.recipientEmail, learner2.user.email);
+    assert.ok(cancelled.emailLog.subject.includes('Pembayaran Dibatalkan'));
+    assert.ok(cancelled.emailLog.htmlBody.includes('Dibatalkan oleh creator uji'));
+    assert.ok(cancelled.emailLog.htmlBody.includes(`/pelatihan/${course.slug}`));
+    assert.equal(cancelled.order.latestEmailLogId, cancelled.emailLog.id);
+
+    const latestRejectedEmail = await mediator.query<EmailLogEntity | null>({
+      type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
+      actorId: creatorReg.user.id,
+      actorRole: creatorReg.user.role,
+      orderId: cancelCheckout.order.id,
+    } satisfies GetEmailLogByOrderQuery);
+    assert.equal(latestRejectedEmail?.id, cancelled.emailLog.id);
+
+    // Re-rejecting an already cancelled order is rejected cleanly without duplicate email
+    const cancelledOrderId = cancelCheckout.order.id;
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
+          actorId: creatorReg.user.id,
+          actorRole: creatorReg.user.role,
+          orderId: cancelledOrderId,
+        } satisfies RejectPaymentOrderCommand),
+      /sudah dibatalkan/i
+    );
 
     const learner3 = await mediator.send<AuthSessionResult>({
       type: AUTH_COMMAND_TYPES.REGISTER_USER,
@@ -770,6 +1047,163 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     assert.equal(cancelledOnly.totalItems, 1);
     assert.equal(cancelledOnly.items[0].status, 'CANCELLED');
     assert.equal(cancelledOnly.items[0].id, cancelCheckout.order.id);
+
+    // 10b. Admin isolation: Admin ONLY sees & manages own courses, payment orders, bank accounts,
+    //      and learner dashboard ("Pelatihan Saya"), never another creator's data!
+    const adminReg = await mediator.send<AuthSessionResult>({
+      type: AUTH_COMMAND_TYPES.REGISTER_USER,
+      fullName: 'Admin Uji Isolasi',
+      email: `admin-iso-${stamp}@cendekia.test`,
+      password: 'password123',
+      registerAsCreator: true,
+    } satisfies RegisterUserCommand);
+    createdUserIds.push(adminReg.user.id);
+    await db.execute(`UPDATE users SET role = 'ADMIN' WHERE id = ?`, [adminReg.user.id]);
+
+    const adminBank = await mediator.send<CreatorBankAccountEntity>({
+      type: COURSE_COMMAND_TYPES.ADD_BANK_ACCOUNT,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      bankName: 'Bank Mandiri',
+      accountNumber: '1330099988877',
+      accountHolderName: 'Admin Uji Isolasi',
+      isPrimary: true,
+    } satisfies AddCreatorBankAccountCommand);
+
+    const adminCourse = await mediator.send<CourseDetail>({
+      type: COURSE_COMMAND_TYPES.CREATE_COURSE,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      title: `Pelatihan Milik Admin ${stamp}`,
+      subtitle: 'Pelatihan khusus milik akun admin untuk pengujian isolasi data.',
+      description: 'Materi khusus milik admin yang hanya dikelola oleh akun admin pembuatnya sendiri.',
+      levelLabel: 'Pemula',
+      pricingType: PRICING_TYPES.FREE,
+      priceIdr: 0,
+      bankAccount: null,
+      isPublished: true,
+    } satisfies CreateCourseCommand);
+
+    // Kelola Pelatihan & Materi Video: Admin sees ONLY own course, cannot mutate other creator's course
+    const adminManageable = await mediator.query<CourseDetail[]>({
+      type: COURSE_QUERY_TYPES.LIST_MANAGEABLE,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+    } satisfies ListManageableCoursesQuery);
+    assert.deepEqual(
+      adminManageable.map((c) => c.id),
+      [adminCourse.id]
+    );
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: COURSE_COMMAND_TYPES.ADD_MODULE,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          courseId: course.id,
+          title: 'Modul Illegal Admin',
+        } satisfies AddCourseModuleCommand),
+      /tidak memiliki izin/i
+    );
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: COURSE_COMMAND_TYPES.DELETE_COURSE,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          courseId: course.id,
+        } satisfies DeleteCourseCommand),
+      /tidak memiliki izin/i
+    );
+
+    // Verifikasi Pembayaran Manual: Admin sees 0 of creatorReg's orders & cannot verify/reject/view email
+    const adminOrders = await mediator.query<PaginatedPaymentOrdersResult>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_PAYMENT_ORDERS,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      status: 'ALL',
+      page: 1,
+      pageSize: 20,
+    } satisfies ListPaymentOrdersQuery);
+    assert.equal(adminOrders.totalItems, 0);
+    assert.equal(adminOrders.items.length, 0);
+    const otherCreatorOrderId = checkout.order.id;
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          orderId: otherCreatorOrderId,
+        } satisfies VerifyPaymentOrderCommand),
+      /pelatihan milik Anda sendiri/i
+    );
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          orderId: otherCreatorOrderId,
+        } satisfies RejectPaymentOrderCommand),
+      /pelatihan milik Anda sendiri/i
+    );
+    await assert.rejects(
+      () =>
+        mediator.query({
+          type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          orderId: otherCreatorOrderId,
+        } satisfies GetEmailLogByOrderQuery),
+      /tidak berhak/i
+    );
+
+    // Konfigurasi Rekening Tujuan Transfer: Admin sees ONLY own bank accounts & cannot delete creatorReg's bank
+    const adminBanks = await mediator.query<CreatorBankAccountEntity[]>({
+      type: COURSE_QUERY_TYPES.LIST_BANK_ACCOUNTS,
+      userId: adminReg.user.id,
+    } satisfies ListCreatorBankAccountsQuery);
+    assert.deepEqual(
+      adminBanks.map((b) => b.id),
+      [adminBank.id]
+    );
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: COURSE_COMMAND_TYPES.DELETE_BANK_ACCOUNT,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          bankAccountId: secondBank.id,
+        } satisfies DeleteCreatorBankAccountCommand),
+      /tidak ditemukan/i
+    );
+
+    // Pelatihan Saya & Akses Kelas: Admin is NOT owner of other creator's course and dashboard shows only own data
+    const adminOnOtherCourse = await mediator.query<ClassroomStateResult | null>({
+      type: ENROLLMENT_QUERY_TYPES.GET_CLASSROOM_STATE,
+      courseSlug: course.slug,
+      userId: adminReg.user.id,
+      userRole: USER_ROLES.ADMIN,
+    } satisfies GetClassroomStateQuery);
+    assert.ok(adminOnOtherCourse);
+    assert.equal(adminOnOtherCourse.isOwnerOrAdmin, false);
+    assert.equal(adminOnOtherCourse.enrollment, null);
+
+    const adminOnOwnCourse = await mediator.query<ClassroomStateResult | null>({
+      type: ENROLLMENT_QUERY_TYPES.GET_CLASSROOM_STATE,
+      courseSlug: adminCourse.slug,
+      userId: adminReg.user.id,
+      userRole: USER_ROLES.ADMIN,
+    } satisfies GetClassroomStateQuery);
+    assert.ok(adminOnOwnCourse);
+    assert.equal(adminOnOwnCourse.isOwnerOrAdmin, true);
+
+    const adminLearnerDashboard = await mediator.query<LearnerCourseSummary[]>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_LEARNER_DASHBOARD,
+      userId: adminReg.user.id,
+    } satisfies ListLearnerDashboardQuery);
+    assert.equal(adminLearnerDashboard.length, 0);
 
     // 11. Soft-delete course -> hidden from public catalog & Studio, blocks new purchases,
     //     while preserving full videos, progress, and certificates for enrolled learners!

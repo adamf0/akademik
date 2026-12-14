@@ -376,7 +376,7 @@
       </div>
 
       <p class="checkout-disclaimer">
-        Dengan menekan tombol konfirmasi di bawah, pesanan akan dibuat dan sistem langsung mengirimkan email profesional berisi rincian produk serta rekening tujuan transfer ke <strong>{buyerEmail}</strong>. Setelah Anda mentransfer dana, pemilik pelatihan akan memverifikasi pembayaran secara manual untuk membuka akses kelas.
+        Dengan menekan tombol konfirmasi di bawah, pesanan akan dibuat, sistem mengirimkan email tagihan berisi rincian produk serta rekening tujuan transfer ke <strong>{buyerEmail}</strong>, serta mengirim notifikasi pesanan baru ke email pemilik pelatihan. Setelah Anda mentransfer dana, pemilik pelatihan akan memverifikasi pembayaran secara manual untuk membuka akses kelas.
       </p>
     {:else}
       <div class="alert alert-success">

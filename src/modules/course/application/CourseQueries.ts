@@ -1,4 +1,4 @@
-import { USER_ROLES, type UserRole } from '@/shared/constants/platform';
+import type { UserRole } from '@/shared/constants/platform';
 import { AppError } from '@/shared/domain/AppError';
 import type { IRequest, IRequestHandler } from '@/shared/mediator/Mediator';
 import { canManageCourses } from '@/modules/auth/domain/User';
@@ -72,8 +72,7 @@ export class ListManageableCoursesHandler
         'CREATOR_REQUIRED'
       );
     }
-    const creatorFilter = query.actorRole === USER_ROLES.ADMIN ? null : query.actorId;
-    return this.courseRepository.listCoursesByCreator(creatorFilter);
+    return this.courseRepository.listCoursesByCreator(query.actorId);
   }
 }
 

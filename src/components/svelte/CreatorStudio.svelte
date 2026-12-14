@@ -9,6 +9,7 @@
     COURSE_LEVELS,
     DEFAULT_COURSE_THUMBNAIL,
     DEFAULT_COURSE_THUMBNAILS,
+    EMAIL_DELIVERY_STATUSES,
     INDONESIAN_BANKS,
     MAX_VIDEO_UPLOAD_BYTES,
     PAYMENT_STATUS_LABELS,
@@ -17,7 +18,6 @@
     PRICING_TYPES,
     VIDEO_SOURCE_TYPES,
     type PricingType,
-    type UserRole,
     type VideoSourceType,
   } from '@/shared/constants/platform';
   import {
@@ -52,7 +52,6 @@
   } from '@/modules/enrollment/domain/Enrollment';
 
   interface Props {
-    userRole: UserRole;
     initialProfile: PublicUser;
     initialBankAccounts: CreatorBankAccountEntity[];
     initialCourses: CourseDetail[];
@@ -60,7 +59,6 @@
   }
 
   let {
-    userRole,
     initialProfile,
     initialBankAccounts,
     initialCourses,
@@ -199,6 +197,7 @@
   let emailPreviewSubject = $state('');
   let emailPreviewRecipient = $state('');
   let emailPreviewStatus = $state('');
+  let emailPreviewError = $state('');
   let emailPreviewHtml = $state('');
   let loadingEmail = $state(false);
 
@@ -1183,6 +1182,22 @@
     }
   }
 
+  function describeEmailNotice(
+    emailLog: { deliveryStatus?: string; errorMessage?: string | null } | null | undefined,
+    recipientEmail: string
+  ): string {
+    if (!emailLog) {
+      return '';
+    }
+    if (emailLog.deliveryStatus === EMAIL_DELIVERY_STATUSES.SENT) {
+      return ` Email notifikasi telah dikirim ke ${recipientEmail}.`;
+    }
+    if (emailLog.deliveryStatus === EMAIL_DELIVERY_STATUSES.FAILED) {
+      return ` Email ke ${recipientEmail} gagal dikirim (${emailLog.errorMessage || 'periksa konfigurasi SMTP'}).`;
+    }
+    return ` Pratinjau email tersimpan untuk ${recipientEmail} (mode preview lokal, isi SMTP_HOST di .env untuk pengiriman langsung).`;
+  }
+
   async function verifyOrder(orderId: number) {
     processingOrderId = orderId;
     paymentError = '';
@@ -1199,7 +1214,7 @@
       if (!res.ok) {
         throw new Error(data.error || 'Gagal memverifikasi pembayaran.');
       }
-      paymentFeedback = `Pesanan ${data.order.orderCode} terverifikasi. Akses belajar pembeli langsung aktif.`;
+      paymentFeedback = `Pesanan ${data.order.orderCode} terverifikasi. Akses belajar pembeli langsung aktif.${describeEmailNotice(data.emailLog, data.order.buyerEmail)}`;
       await refreshPayments();
     } catch (err) {
       paymentError = err instanceof Error ? err.message : 'Verifikasi gagal.';
@@ -1224,7 +1239,7 @@
       if (!res.ok) {
         throw new Error(data.error || 'Gagal membatalkan pesanan.');
       }
-      paymentFeedback = `Pesanan ${data.order.orderCode} berhasil dibatalkan (Cancel).`;
+      paymentFeedback = `Pesanan ${data.order.orderCode} berhasil dibatalkan (Cancel).${describeEmailNotice(data.emailLog, data.order.buyerEmail)}`;
       await refreshPayments();
     } catch (err) {
       paymentError = err instanceof Error ? err.message : 'Gagal memperbarui status.';
@@ -1255,6 +1270,7 @@
     emailPreviewSubject = 'Memuat pratinjau email...';
     emailPreviewRecipient = '';
     emailPreviewStatus = '';
+    emailPreviewError = '';
     emailDialogEl?.showModal();
     try {
       const res = await fetch(`/api/orders/${orderId}/email`);
@@ -1266,6 +1282,7 @@
       emailPreviewSubject = data.emailLog.subject;
       emailPreviewRecipient = data.emailLog.recipientEmail;
       emailPreviewStatus = data.emailLog.deliveryStatus;
+      emailPreviewError = data.emailLog.errorMessage || '';
       emailPreviewHtml = data.emailLog.htmlBody;
     } finally {
       loadingEmail = false;
@@ -1351,9 +1368,7 @@
         <div>
           <h2>Halaman Verifikasi Pembayaran Manual</h2>
           <p>
-            {userRole === 'ADMIN'
-              ? 'Sebagai Admin, Anda dapat memverifikasi pembayaran untuk seluruh pelatihan di platform.'
-              : 'Periksa mutasi transfer pada rekening Anda, lalu klik Verifikasi Sudah Bayar agar pembeli langsung dapat memulai pembelajaran.'}
+            Periksa mutasi transfer pada rekening Anda, lalu klik Verifikasi Sudah Bayar agar pembeli langsung dapat memulai pembelajaran.
           </p>
         </div>
         <button
@@ -1489,7 +1504,11 @@
                         onclick={() => openEmailPreview(order.id)}
                       >
                         <Icon name="invoice-mail" size={15} />
-                        Email Tagihan
+                        {order.status === PAYMENT_STATUSES.VERIFIED
+                          ? 'Email Konfirmasi'
+                          : order.status === PAYMENT_STATUSES.CANCELLED
+                            ? 'Email Pembatalan'
+                            : 'Email Tagihan'}
                       </button>
 
                       {#if order.status === PAYMENT_STATUSES.PENDING}
@@ -2666,6 +2685,9 @@
           Kepada: {emailPreviewRecipient} · Status: {emailPreviewStatus}
         </p>
       {/if}
+      {#if emailPreviewError}
+        <p class="cell-sub" role="alert">Gagal SMTP: {emailPreviewError}</p>
+      {/if}
     </div>
     <button type="button" class="btn btn-secondary btn-sm" onclick={() => emailDialogEl?.close()}>
       <Icon name="close-mark" size={16} />
@@ -2677,13 +2699,13 @@
       <p>Memuat konten email HTML...</p>
     {:else if emailPreviewHtml}
       <iframe
-        title="Pratinjau Email Tagihan"
+        title="Pratinjau Email Pesanan"
         srcdoc={emailPreviewHtml}
         class="email-modal-iframe"
         sandbox=""
       ></iframe>
     {:else}
-      <p>Email tagihan belum tersedia.</p>
+      <p>Log email belum tersedia.</p>
     {/if}
   </div>
 </dialog>

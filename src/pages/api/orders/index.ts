@@ -29,7 +29,9 @@ export const POST: APIRoute = async ({ locals, request }) => {
       selectedBankAccountNumber: body.selectedBankAccountNumber,
     } satisfies EnrollOrCreateOrderCommand);
 
-    return jsonResponse(result, result.mode === 'PAYMENT_ORDER_CREATED' ? 201 : 200);
+    // Strip creatorEmailLog so buyer HTTP response does not expose creator email PII
+    const { creatorEmailLog: _creatorEmailLog, ...buyerResponse } = result;
+    return jsonResponse(buyerResponse, result.mode === 'PAYMENT_ORDER_CREATED' ? 201 : 200);
   } catch (error) {
     return handleApiError(error);
   }

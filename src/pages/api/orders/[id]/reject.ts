@@ -4,8 +4,8 @@ import { getMediator } from '@/mediator/bootstrap';
 import {
   ENROLLMENT_COMMAND_TYPES,
   type RejectPaymentOrderCommand,
+  type RejectPaymentOrderResult,
 } from '@/modules/enrollment/application/EnrollmentCommands';
-import type { PaymentOrderEntity } from '@/modules/enrollment/domain/Enrollment';
 import { AppError } from '@/shared/domain/AppError';
 import {
   handleApiError,
@@ -28,7 +28,7 @@ export const POST: APIRoute = async ({ locals, params, request }) => {
     const rawText = await request.text();
     const parsed = rawText ? noteSchema.parse(JSON.parse(rawText)) : {};
 
-    const order = await getMediator().send<PaymentOrderEntity>({
+    const result = await getMediator().send<RejectPaymentOrderResult>({
       type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
       actorId: user.userId,
       actorRole: user.role,
@@ -36,7 +36,7 @@ export const POST: APIRoute = async ({ locals, params, request }) => {
       verificationNote: parsed.verificationNote,
     } satisfies RejectPaymentOrderCommand);
 
-    return jsonResponse({ order });
+    return jsonResponse(result);
   } catch (error) {
     return handleApiError(error);
   }

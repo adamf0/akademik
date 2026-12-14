@@ -73,7 +73,7 @@ const studioPreloadImages = courses.map((course) => ({
     <div class="container arch-frame studio-head-inner">
       <div>
         <p class="mono studio-kicker">
-          {user.role === 'ADMIN' ? 'Admin Kurator · Kendali Penuh' : 'Studio Creator Mandiri'}
+          {user.role === 'ADMIN' ? 'Studio Admin Mandiri' : 'Studio Creator Mandiri'}
         </p>
         <h1>Studio Pelatihan & Verifikasi Pembayaran</h1>
         <p class="studio-sub">
@@ -88,7 +88,6 @@ const studioPreloadImages = courses.map((course) => ({
     <div class="container arch-frame studio-body-inner">
       <CreatorStudio
         client:load
-        userRole={user.role}
         initialProfile={profile}
         initialBankAccounts={bankAccounts}
         initialCourses={courses}

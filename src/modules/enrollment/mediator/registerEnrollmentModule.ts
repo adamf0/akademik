@@ -63,11 +63,11 @@ export function registerEnrollmentModule(
   );
   mediator.registerHandler(
     ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
-    new VerifyPaymentOrderHandler(enrollmentRepository)
+    new VerifyPaymentOrderHandler(enrollmentRepository, emailLogRepository, mailerService)
   );
   mediator.registerHandler(
     ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
-    new RejectPaymentOrderHandler(enrollmentRepository)
+    new RejectPaymentOrderHandler(enrollmentRepository, emailLogRepository, mailerService)
   );
   mediator.registerHandler(
     ENROLLMENT_COMMAND_TYPES.COMPLETE_LESSON,
