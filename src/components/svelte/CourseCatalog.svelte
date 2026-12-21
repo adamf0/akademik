@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '@/components/icons/Icon.svelte';
   import {
+    PLATFORM_FEE_PERCENT,
     PRICING_TYPES,
     type PricingType,
   } from '@/shared/constants/platform';
@@ -205,6 +206,9 @@
                 <span class="price-value mono" class:price-value--free={course.pricingType === PRICING_TYPES.FREE}>
                   {formatRupiah(course.priceIdr)}
                 </span>
+                {#if course.pricingType === PRICING_TYPES.PAID}
+                  <span class="price-fee-note">+ biaya aplikasi {PLATFORM_FEE_PERCENT}%</span>
+                {/if}
               </div>
 
               <a
@@ -491,6 +495,12 @@
 
   .price-value--free {
     color: var(--status-verified);
+  }
+
+  .price-fee-note {
+    font-size: 0.7rem;
+    color: var(--ink-secondary);
+    line-height: 1.3;
   }
 
   .state-box {

@@ -20,13 +20,14 @@ interface UserRow extends RowDataPacket {
   city: string | null;
   bio: string | null;
   profile_completed: number;
+  creator_fee_agreed_at: Date | null;
   created_at: Date;
 }
 
 const USER_SELECT_COLUMNS = `
   id, full_name, email, password_hash, role,
   phone_number, profession_label, institution_name, city, bio,
-  profile_completed, created_at
+  profile_completed, creator_fee_agreed_at, created_at
 `;
 
 function mapUserRow(row: UserRow): UserEntity {
@@ -42,6 +43,7 @@ function mapUserRow(row: UserRow): UserEntity {
     city: row.city,
     bio: row.bio,
     profileCompleted: Boolean(row.profile_completed),
+    creatorFeeAgreedAt: row.creator_fee_agreed_at ? new Date(row.creator_fee_agreed_at) : null,
     createdAt: new Date(row.created_at),
   };
 }
@@ -71,12 +73,24 @@ export class MysqlUserRepository implements IUserRepository {
     return rows.length > 0 ? mapUserRow(rows[0]) : null;
   }
 
+  async findPrimaryAdmin(): Promise<UserEntity | null> {
+    const [rows] = await this.db.query<UserRow[]>(
+      `SELECT ${USER_SELECT_COLUMNS}
+       FROM users
+       WHERE role = 'ADMIN'
+       ORDER BY id ASC
+       LIMIT 1`
+    );
+    return rows.length > 0 ? mapUserRow(rows[0]) : null;
+  }
+
   async create(input: CreateUserInput): Promise<UserEntity> {
     const [result] = await this.db.execute<ResultSetHeader>(
       `INSERT INTO users (
         full_name, email, password_hash, role,
-        phone_number, profession_label, institution_name, city, bio, profile_completed
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        phone_number, profession_label, institution_name, city, bio,
+        profile_completed, creator_fee_agreed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         input.fullName.trim(),
         input.email.toLowerCase().trim(),
@@ -88,6 +102,7 @@ export class MysqlUserRepository implements IUserRepository {
         input.city?.trim() || null,
         input.bio?.trim() || null,
         input.profileCompleted ? 1 : 0,
+        input.creatorFeeAgreedAt ?? null,
       ]
     );
     const created = await this.findById(result.insertId);
@@ -97,10 +112,20 @@ export class MysqlUserRepository implements IUserRepository {
     return created;
   }
 
-  async updateRole(userId: number, role: UserRole): Promise<UserEntity> {
+  async updateRole(
+    userId: number,
+    role: UserRole,
+    creatorFeeAgreed = false
+  ): Promise<UserEntity> {
     await this.db.execute(
-      `UPDATE users SET role = ? WHERE id = ?`,
-      [role, userId]
+      `UPDATE users
+       SET role = ?,
+           creator_fee_agreed_at = CASE
+             WHEN ? = 1 THEN COALESCE(creator_fee_agreed_at, NOW())
+             ELSE creator_fee_agreed_at
+           END
+       WHERE id = ?`,
+      [role, creatorFeeAgreed ? 1 : 0, userId]
     );
     const updated = await this.findById(userId);
     if (!updated) {

@@ -2,10 +2,13 @@ import type { Pool, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import {
   PAYMENT_EXPIRY_HOURS,
   PAYMENT_STATUSES,
+  PAYOUT_STATUSES,
   type EmailDeliveryStatus,
   type EnrollmentAccessType,
   type PaymentStatus,
+  type PayoutStatus,
   type PricingType,
+  type UserRole,
 } from '@/shared/constants/platform';
 import { AppError } from '@/shared/domain/AppError';
 import {
@@ -13,13 +16,16 @@ import {
   type CertificateEntity,
   type CreateEmailLogRepoInput,
   type CreatePaymentOrderRepoInput,
+  type CreatorOptionSummary,
   type EmailLogEntity,
   type EnrollmentEntity,
   type IEmailLogRepository,
   type IEnrollmentRepository,
   type LearnerCourseSummary,
+  type ListCreatorPayoutsRepoInput,
   type ListPaymentOrdersRepoInput,
   type PaginatedPaymentOrdersResult,
+  type PaginatedPayoutOrdersResult,
   type PaymentOrderEntity,
   type PaymentOrderStatusCounts,
 } from '@/modules/enrollment/domain/Enrollment';
@@ -43,6 +49,14 @@ interface PaymentOrderRow extends RowDataPacket {
   course_slug: string;
   creator_id: number;
   creator_name: string;
+  creator_role: UserRole;
+  creator_email: string;
+  creator_phone: string | null;
+  creator_payout_bank_name: string | null;
+  creator_payout_account_number: string | null;
+  creator_payout_account_holder: string | null;
+  base_price_idr: number;
+  platform_fee_idr: number;
   amount_idr: number;
   bank_name: string;
   bank_account_number: string;
@@ -51,9 +65,18 @@ interface PaymentOrderRow extends RowDataPacket {
   buyer_email: string;
   status: PaymentStatus;
   expires_at: Date | null;
+  payment_proof_url: string | null;
+  payment_proof_note: string | null;
+  payment_confirmed_at: Date | null;
   verification_note: string | null;
   verified_by: number | null;
   verified_at: Date | null;
+  payout_status: PayoutStatus;
+  payout_amount_idr: number;
+  payout_at: Date | null;
+  payout_by: number | null;
+  payout_note: string | null;
+  payout_proof_url: string | null;
   created_at: Date;
   latest_email_log_id: number | null;
   latest_email_delivery_status: EmailDeliveryStatus | null;
@@ -100,17 +123,22 @@ interface LearnerEnrollmentRow extends RowDataPacket {
 }
 
 interface LearnerOrderRow extends RowDataPacket {
+  order_id: number;
   course_id: number;
   course_slug: string;
   course_title: string;
   course_thumbnail_url: string;
   creator_name: string;
   pricing_type: PricingType;
+  base_price_idr: number;
+  platform_fee_idr: number;
   amount_idr: number;
   order_code: string;
   bank_name: string;
   bank_account_number: string;
   bank_account_holder: string;
+  payment_proof_url: string | null;
+  payment_confirmed_at: Date | null;
   status: PaymentStatus;
   total_lessons: number;
   course_deleted_at: Date | null;
@@ -127,6 +155,14 @@ const PAYMENT_ORDER_SELECT = `
     c.slug AS course_slug,
     c.creator_id,
     u.full_name AS creator_name,
+    u.role AS creator_role,
+    u.email AS creator_email,
+    u.phone_number AS creator_phone,
+    (SELECT cba.bank_name FROM creator_bank_accounts cba WHERE cba.user_id = c.creator_id ORDER BY cba.is_primary DESC, cba.id ASC LIMIT 1) AS creator_payout_bank_name,
+    (SELECT cba.account_number FROM creator_bank_accounts cba WHERE cba.user_id = c.creator_id ORDER BY cba.is_primary DESC, cba.id ASC LIMIT 1) AS creator_payout_account_number,
+    (SELECT cba.account_holder_name FROM creator_bank_accounts cba WHERE cba.user_id = c.creator_id ORDER BY cba.is_primary DESC, cba.id ASC LIMIT 1) AS creator_payout_account_holder,
+    po.base_price_idr,
+    po.platform_fee_idr,
     po.amount_idr,
     po.bank_name,
     po.bank_account_number,
@@ -135,9 +171,18 @@ const PAYMENT_ORDER_SELECT = `
     po.buyer_email,
     po.status,
     po.expires_at,
+    po.payment_proof_url,
+    po.payment_proof_note,
+    po.payment_confirmed_at,
     po.verification_note,
     po.verified_by,
     po.verified_at,
+    po.payout_status,
+    po.payout_amount_idr,
+    po.payout_at,
+    po.payout_by,
+    po.payout_note,
+    po.payout_proof_url,
     po.created_at,
     (SELECT el.id FROM email_logs el WHERE el.payment_order_id = po.id ORDER BY el.id DESC LIMIT 1) AS latest_email_log_id,
     (SELECT el.delivery_status FROM email_logs el WHERE el.payment_order_id = po.id ORDER BY el.id DESC LIMIT 1) AS latest_email_delivery_status
@@ -159,6 +204,9 @@ function mapEnrollmentRow(row: EnrollmentRow): EnrollmentEntity {
 }
 
 function mapPaymentOrderRow(row: PaymentOrderRow): PaymentOrderEntity {
+  const amountIdr = Number(row.amount_idr);
+  const basePriceIdr = Number(row.base_price_idr) > 0 ? Number(row.base_price_idr) : amountIdr;
+  const platformFeeIdr = Number(row.platform_fee_idr) || 0;
   return {
     id: Number(row.id),
     orderCode: row.order_code,
@@ -168,7 +216,15 @@ function mapPaymentOrderRow(row: PaymentOrderRow): PaymentOrderEntity {
     courseSlug: row.course_slug,
     creatorId: Number(row.creator_id),
     creatorName: row.creator_name,
-    amountIdr: Number(row.amount_idr),
+    creatorRole: row.creator_role,
+    creatorEmail: row.creator_email,
+    creatorPhone: row.creator_phone,
+    creatorPayoutBankName: row.creator_payout_bank_name,
+    creatorPayoutAccountNumber: row.creator_payout_account_number,
+    creatorPayoutAccountHolder: row.creator_payout_account_holder,
+    basePriceIdr,
+    platformFeeIdr,
+    amountIdr,
     bankName: row.bank_name,
     bankAccountNumber: row.bank_account_number,
     bankAccountHolder: row.bank_account_holder,
@@ -176,9 +232,18 @@ function mapPaymentOrderRow(row: PaymentOrderRow): PaymentOrderEntity {
     buyerEmail: row.buyer_email,
     status: row.status,
     expiresAt: row.expires_at ? new Date(row.expires_at) : null,
+    paymentProofUrl: row.payment_proof_url,
+    paymentProofNote: row.payment_proof_note,
+    paymentConfirmedAt: row.payment_confirmed_at ? new Date(row.payment_confirmed_at) : null,
     verificationNote: row.verification_note,
     verifiedBy: row.verified_by ? Number(row.verified_by) : null,
     verifiedAt: row.verified_at ? new Date(row.verified_at) : null,
+    payoutStatus: row.payout_status ?? PAYOUT_STATUSES.NOT_APPLICABLE,
+    payoutAmountIdr: Number(row.payout_amount_idr) || 0,
+    payoutAt: row.payout_at ? new Date(row.payout_at) : null,
+    payoutBy: row.payout_by ? Number(row.payout_by) : null,
+    payoutNote: row.payout_note,
+    payoutProofUrl: row.payout_proof_url,
     createdAt: new Date(row.created_at),
     latestEmailLogId: row.latest_email_log_id ? Number(row.latest_email_log_id) : null,
     latestEmailDeliveryStatus: row.latest_email_delivery_status,
@@ -273,14 +338,16 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
   async createPaymentOrder(input: CreatePaymentOrderRepoInput): Promise<PaymentOrderEntity> {
     const [result] = await this.db.execute<ResultSetHeader>(
       `INSERT INTO payment_orders (
-        order_code, user_id, course_id, amount_idr,
+        order_code, user_id, course_id, base_price_idr, platform_fee_idr, amount_idr,
         bank_name, bank_account_number, bank_account_holder,
         buyer_name, buyer_email, status, expires_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', DATE_ADD(NOW(), INTERVAL ? HOUR))`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', DATE_ADD(NOW(), INTERVAL ? HOUR))`,
       [
         input.orderCode,
         input.userId,
         input.courseId,
+        input.basePriceIdr,
+        input.platformFeeIdr,
         input.amountIdr,
         input.bankName,
         input.bankAccountNumber,
@@ -338,22 +405,57 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
     await this.expireOverduePendingOrders();
 
     const safePageSize = Math.min(50, Math.max(1, Math.floor(input.pageSize)));
-    const countSql =
-      input.creatorId === null
-        ? `SELECT po.status, COUNT(*) AS total
-           FROM payment_orders po
-           INNER JOIN courses c ON c.id = po.course_id
-           GROUP BY po.status`
-        : `SELECT po.status, COUNT(*) AS total
-           FROM payment_orders po
-           INNER JOIN courses c ON c.id = po.course_id
-           WHERE c.creator_id = ?
-           GROUP BY po.status`;
-    const countParams = input.creatorId === null ? [] : [input.creatorId];
+    const scopeConditions: string[] = [];
+    const scopeParams: unknown[] = [];
 
-    const [countRows] = await this.db.query<
-      Array<RowDataPacket & { status: PaymentStatus; total: number }>
-    >(countSql, countParams);
+    if (input.scope === 'own') {
+      scopeConditions.push('c.creator_id = ?');
+      scopeParams.push(input.actorId);
+    } else if (input.scope === 'others') {
+      scopeConditions.push('c.creator_id <> ?');
+      scopeParams.push(input.actorId);
+    }
+
+    const activeCreatorFilter =
+      input.scope !== 'own' && input.creatorFilterId && input.creatorFilterId > 0
+        ? input.creatorFilterId
+        : null;
+    if (activeCreatorFilter !== null) {
+      scopeConditions.push('c.creator_id = ?');
+      scopeParams.push(activeCreatorFilter);
+    }
+
+    const scopeWhere =
+      scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
+
+    const [[countRows], [otherStatsRows], [creatorRows]] = await Promise.all([
+      this.db.query<Array<RowDataPacket & { status: PaymentStatus; total: number }>>(
+        `SELECT po.status, COUNT(*) AS total
+         FROM payment_orders po
+         INNER JOIN courses c ON c.id = po.course_id
+         ${scopeWhere}
+         GROUP BY po.status`,
+        scopeParams
+      ),
+      this.db.query<Array<RowDataPacket & { pending_total: number; all_total: number }>>(
+        `SELECT
+           COALESCE(SUM(CASE WHEN po.status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pending_total,
+           COUNT(*) AS all_total
+         FROM payment_orders po
+         INNER JOIN courses c ON c.id = po.course_id
+         WHERE c.creator_id <> ?`,
+        [input.actorId]
+      ),
+      this.db.query<Array<RowDataPacket & { id: number; full_name: string }>>(
+        `SELECT DISTINCT u.id, u.full_name
+         FROM payment_orders po
+         INNER JOIN courses c ON c.id = po.course_id
+         INNER JOIN users u ON u.id = c.creator_id
+         WHERE c.creator_id <> ?
+         ORDER BY u.full_name ASC`,
+        [input.actorId]
+      ),
+    ]);
 
     const counts: PaymentOrderStatusCounts = {
       ALL: 0,
@@ -376,13 +478,9 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
     const safePage = Math.min(Math.max(1, Math.floor(input.page)), totalPages);
     const offset = (safePage - 1) * safePageSize;
 
-    const conditions: string[] = [];
-    const params: unknown[] = [];
+    const conditions = [...scopeConditions];
+    const params = [...scopeParams];
 
-    if (input.creatorId !== null) {
-      conditions.push('c.creator_id = ?');
-      params.push(input.creatorId);
-    }
     if (input.status !== 'ALL') {
       conditions.push('po.status = ?');
       params.push(input.status);
@@ -391,11 +489,19 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const sql = `${PAYMENT_ORDER_SELECT}
       ${whereClause}
-      ORDER BY FIELD(po.status, 'PENDING', 'VERIFIED', 'EXPIRED', 'CANCELLED'), po.created_at DESC, po.id DESC
+      ORDER BY FIELD(po.status, 'PENDING', 'VERIFIED', 'EXPIRED', 'CANCELLED'),
+               (po.payment_confirmed_at IS NULL) ASC,
+               po.created_at DESC,
+               po.id DESC
       LIMIT ? OFFSET ?`;
     params.push(safePageSize, offset);
 
     const [rows] = await this.db.query<PaymentOrderRow[]>(sql, params);
+    const availableCreators: CreatorOptionSummary[] = creatorRows.map((row) => ({
+      id: Number(row.id),
+      fullName: row.full_name,
+    }));
+
     return {
       items: rows.map(mapPaymentOrderRow),
       page: safePage,
@@ -403,8 +509,33 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
       totalItems,
       totalPages,
       statusFilter: input.status,
+      scope: input.scope,
+      creatorFilterId: activeCreatorFilter,
       counts,
+      otherCreatorsPendingCount: Number(otherStatsRows[0]?.pending_total ?? 0),
+      otherCreatorsTotalCount: Number(otherStatsRows[0]?.all_total ?? 0),
+      availableCreators,
     };
+  }
+
+  async submitPaymentProof(input: {
+    orderId: number;
+    proofUrl: string;
+    proofNote: string | null;
+  }): Promise<PaymentOrderEntity> {
+    await this.db.execute(
+      `UPDATE payment_orders
+       SET payment_proof_url = ?,
+           payment_proof_note = ?,
+           payment_confirmed_at = NOW()
+       WHERE id = ?`,
+      [input.proofUrl, input.proofNote, input.orderId]
+    );
+    const updated = await this.findPaymentOrderById(input.orderId);
+    if (!updated) {
+      throw new AppError('Pesanan pembayaran tidak ditemukan.', 404, 'ORDER_NOT_FOUND');
+    }
+    return updated;
   }
 
   async updatePaymentOrderStatus(input: {
@@ -412,15 +543,165 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
     status: PaymentStatus;
     verifiedBy: number;
     verificationNote: string | null;
+    payoutStatus?: PayoutStatus;
+    payoutAmountIdr?: number;
+  }): Promise<PaymentOrderEntity> {
+    if (input.payoutStatus !== undefined) {
+      await this.db.execute(
+        `UPDATE payment_orders
+         SET status = ?,
+             verified_by = ?,
+             verified_at = NOW(),
+             verification_note = ?,
+             payout_status = ?,
+             payout_amount_idr = ?
+         WHERE id = ?`,
+        [
+          input.status,
+          input.verifiedBy,
+          input.verificationNote,
+          input.payoutStatus,
+          input.payoutAmountIdr ?? 0,
+          input.orderId,
+        ]
+      );
+    } else {
+      await this.db.execute(
+        `UPDATE payment_orders
+         SET status = ?,
+             verified_by = ?,
+             verified_at = NOW(),
+             verification_note = ?
+         WHERE id = ?`,
+        [input.status, input.verifiedBy, input.verificationNote, input.orderId]
+      );
+    }
+    const updated = await this.findPaymentOrderById(input.orderId);
+    if (!updated) {
+      throw new AppError('Pesanan pembayaran tidak ditemukan.', 404, 'ORDER_NOT_FOUND');
+    }
+    return updated;
+  }
+
+  async listCreatorPayoutsPaginated(
+    input: ListCreatorPayoutsRepoInput
+  ): Promise<PaginatedPayoutOrdersResult> {
+    const safePageSize = Math.min(50, Math.max(1, Math.floor(input.pageSize)));
+    const baseConditions = [`po.status = 'VERIFIED'`, `po.payout_status IN ('UNPAID', 'PAID')`];
+    const baseParams: unknown[] = [];
+
+    if (input.creatorId !== null) {
+      baseConditions.push('c.creator_id = ?');
+      baseParams.push(input.creatorId);
+    }
+
+    const baseWhere = `WHERE ${baseConditions.join(' AND ')}`;
+    const feeWhere =
+      input.creatorId !== null
+        ? `WHERE po.status = 'VERIFIED' AND c.creator_id = ?`
+        : `WHERE po.status = 'VERIFIED'`;
+
+    const [[summaryRows], [feeRows], [creatorRows]] = await Promise.all([
+      this.db.query<
+        Array<
+          RowDataPacket & {
+            unpaid_count: number;
+            unpaid_amount: number;
+            paid_count: number;
+            paid_amount: number;
+          }
+        >
+      >(
+        `SELECT
+           COALESCE(SUM(CASE WHEN po.payout_status = 'UNPAID' THEN 1 ELSE 0 END), 0) AS unpaid_count,
+           COALESCE(SUM(CASE WHEN po.payout_status = 'UNPAID' THEN po.payout_amount_idr ELSE 0 END), 0) AS unpaid_amount,
+           COALESCE(SUM(CASE WHEN po.payout_status = 'PAID' THEN 1 ELSE 0 END), 0) AS paid_count,
+           COALESCE(SUM(CASE WHEN po.payout_status = 'PAID' THEN po.payout_amount_idr ELSE 0 END), 0) AS paid_amount
+         FROM payment_orders po
+         INNER JOIN courses c ON c.id = po.course_id
+         ${baseWhere}`,
+        baseParams
+      ),
+      this.db.query<Array<RowDataPacket & { total_fee: number }>>(
+        `SELECT COALESCE(SUM(po.platform_fee_idr), 0) AS total_fee
+         FROM payment_orders po
+         INNER JOIN courses c ON c.id = po.course_id
+         ${feeWhere}`,
+        baseParams
+      ),
+      this.db.query<Array<RowDataPacket & { id: number; full_name: string }>>(
+        `SELECT DISTINCT u.id, u.full_name
+         FROM payment_orders po
+         INNER JOIN courses c ON c.id = po.course_id
+         INNER JOIN users u ON u.id = c.creator_id
+         WHERE po.status = 'VERIFIED' AND po.payout_status IN ('UNPAID', 'PAID')
+         ORDER BY u.full_name ASC`
+      ),
+    ]);
+
+    const summary = {
+      unpaidCount: Number(summaryRows[0]?.unpaid_count ?? 0),
+      unpaidAmountIdr: Number(summaryRows[0]?.unpaid_amount ?? 0),
+      paidCount: Number(summaryRows[0]?.paid_count ?? 0),
+      paidAmountIdr: Number(summaryRows[0]?.paid_amount ?? 0),
+      totalPlatformFeeIdr: Number(feeRows[0]?.total_fee ?? 0),
+    };
+
+    const totalItems =
+      input.payoutFilter === 'UNPAID'
+        ? summary.unpaidCount
+        : input.payoutFilter === 'PAID'
+          ? summary.paidCount
+          : summary.unpaidCount + summary.paidCount;
+    const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
+    const safePage = Math.min(Math.max(1, Math.floor(input.page)), totalPages);
+    const offset = (safePage - 1) * safePageSize;
+
+    const listConditions = [...baseConditions];
+    const listParams = [...baseParams];
+    if (input.payoutFilter !== 'ALL') {
+      listConditions.push('po.payout_status = ?');
+      listParams.push(input.payoutFilter);
+    }
+
+    const sql = `${PAYMENT_ORDER_SELECT}
+      WHERE ${listConditions.join(' AND ')}
+      ORDER BY FIELD(po.payout_status, 'UNPAID', 'PAID'), po.verified_at DESC, po.id DESC
+      LIMIT ? OFFSET ?`;
+    listParams.push(safePageSize, offset);
+
+    const [rows] = await this.db.query<PaymentOrderRow[]>(sql, listParams);
+    return {
+      items: rows.map(mapPaymentOrderRow),
+      page: safePage,
+      pageSize: safePageSize,
+      totalItems,
+      totalPages,
+      payoutFilter: input.payoutFilter,
+      creatorFilterId: input.creatorId,
+      summary,
+      availableCreators: creatorRows.map((row) => ({
+        id: Number(row.id),
+        fullName: row.full_name,
+      })),
+    };
+  }
+
+  async disburseCreatorPayout(input: {
+    orderId: number;
+    payoutBy: number;
+    payoutNote: string | null;
+    payoutProofUrl: string | null;
   }): Promise<PaymentOrderEntity> {
     await this.db.execute(
       `UPDATE payment_orders
-       SET status = ?,
-           verified_by = ?,
-           verified_at = NOW(),
-           verification_note = ?
+       SET payout_status = 'PAID',
+           payout_at = NOW(),
+           payout_by = ?,
+           payout_note = ?,
+           payout_proof_url = COALESCE(?, payout_proof_url)
        WHERE id = ?`,
-      [input.status, input.verifiedBy, input.verificationNote, input.orderId]
+      [input.payoutBy, input.payoutNote, input.payoutProofUrl, input.orderId]
     );
     const updated = await this.findPaymentOrderById(input.orderId);
     if (!updated) {
@@ -461,6 +742,7 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
       const completed = Number(row.completed_lessons);
       return {
         enrollmentId: Number(row.enrollment_id),
+        orderId: null,
         courseId: Number(row.course_id),
         courseSlug: row.course_slug,
         courseTitle: row.course_title,
@@ -468,11 +750,15 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
         creatorName: row.creator_name,
         pricingType: row.pricing_type,
         priceIdr: Number(row.price_idr),
+        basePriceIdr: Number(row.price_idr),
+        platformFeeIdr: 0,
         accessStatus: 'ENROLLED',
         orderCode: null,
         bankName: null,
         bankAccountNumber: null,
         bankAccountHolder: null,
+        paymentProofSubmitted: false,
+        paymentConfirmedAt: null,
         totalLessons: total,
         completedLessons: completed,
         progressPercent: calculateProgressPercent(completed, total),
@@ -484,17 +770,22 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
 
     const [orderRows] = await this.db.query<LearnerOrderRow[]>(
       `SELECT
+        po.id AS order_id,
         po.course_id,
         c.slug AS course_slug,
         c.title AS course_title,
         c.thumbnail_url AS course_thumbnail_url,
         u.full_name AS creator_name,
         c.pricing_type,
+        po.base_price_idr,
+        po.platform_fee_idr,
         po.amount_idr,
         po.order_code,
         po.bank_name,
         po.bank_account_number,
         po.bank_account_holder,
+        po.payment_proof_url,
+        po.payment_confirmed_at,
         po.status,
         (SELECT COUNT(*) FROM course_lessons l WHERE l.course_id = c.id) AS total_lessons,
         c.deleted_at AS course_deleted_at,
@@ -520,20 +811,28 @@ export class MysqlEnrollmentRepository implements IEnrollmentRepository {
           : row.status === PAYMENT_STATUSES.EXPIRED
             ? 'EXPIRED_PAYMENT'
             : 'CANCELLED_PAYMENT';
+      const totalAmount = Number(row.amount_idr);
+      const baseAmount =
+        Number(row.base_price_idr) > 0 ? Number(row.base_price_idr) : totalAmount;
       items.push({
         enrollmentId: null,
+        orderId: Number(row.order_id),
         courseId,
         courseSlug: row.course_slug,
         courseTitle: row.course_title,
         courseThumbnailUrl: row.course_thumbnail_url,
         creatorName: row.creator_name,
         pricingType: row.pricing_type,
-        priceIdr: Number(row.amount_idr),
+        priceIdr: totalAmount,
+        basePriceIdr: baseAmount,
+        platformFeeIdr: Number(row.platform_fee_idr) || 0,
         accessStatus: mappedAccessStatus,
         orderCode: row.order_code,
         bankName: row.bank_name,
         bankAccountNumber: row.bank_account_number,
         bankAccountHolder: row.bank_account_holder,
+        paymentProofSubmitted: Boolean(row.payment_proof_url),
+        paymentConfirmedAt: row.payment_confirmed_at ? new Date(row.payment_confirmed_at) : null,
         totalLessons: Number(row.total_lessons),
         completedLessons: 0,
         progressPercent: 0,
@@ -643,15 +942,23 @@ export class MysqlEmailLogRepository implements IEmailLogRepository {
     return rows.length > 0 ? mapEmailLogRow(rows[0]) : null;
   }
 
-  async findLatestByOrderId(paymentOrderId: number): Promise<EmailLogEntity | null> {
-    const [rows] = await this.db.query<EmailLogRow[]>(
-      `SELECT id, payment_order_id, recipient_email, subject, html_body, delivery_status, error_message, created_at
-       FROM email_logs
-       WHERE payment_order_id = ?
-       ORDER BY id DESC
-       LIMIT 1`,
-      [paymentOrderId]
-    );
+  async findLatestByOrderId(
+    paymentOrderId: number,
+    recipientEmail?: string
+  ): Promise<EmailLogEntity | null> {
+    const sql = recipientEmail
+      ? `SELECT id, payment_order_id, recipient_email, subject, html_body, delivery_status, error_message, created_at
+         FROM email_logs
+         WHERE payment_order_id = ? AND recipient_email = ?
+         ORDER BY id DESC
+         LIMIT 1`
+      : `SELECT id, payment_order_id, recipient_email, subject, html_body, delivery_status, error_message, created_at
+         FROM email_logs
+         WHERE payment_order_id = ?
+         ORDER BY id DESC
+         LIMIT 1`;
+    const params = recipientEmail ? [paymentOrderId, recipientEmail] : [paymentOrderId];
+    const [rows] = await this.db.query<EmailLogRow[]>(sql, params);
     return rows.length > 0 ? mapEmailLogRow(rows[0]) : null;
   }
 

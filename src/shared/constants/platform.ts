@@ -36,6 +36,22 @@ export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
 
 export const PAYMENT_EXPIRY_HOURS = 24;
 export const PAYMENT_ORDERS_PAGE_SIZE = 10;
+export const PLATFORM_FEE_PERCENT = 10;
+export const PLATFORM_SUPPORT_EMAIL = 'halo@cendekia.id';
+
+export const PAYOUT_STATUSES = {
+  NOT_APPLICABLE: 'NOT_APPLICABLE',
+  UNPAID: 'UNPAID',
+  PAID: 'PAID',
+} as const;
+
+export type PayoutStatus = (typeof PAYOUT_STATUSES)[keyof typeof PAYOUT_STATUSES];
+
+export const PAYOUT_STATUS_LABELS: Record<PayoutStatus, string> = {
+  NOT_APPLICABLE: 'Produk Admin',
+  UNPAID: 'Belum Dicairkan',
+  PAID: 'Sudah Dicairkan',
+};
 
 export const ENROLLMENT_ACCESS_TYPES = {
   FREE: 'FREE',
@@ -213,3 +229,4 @@ export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 hari
 export const MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
 export const VIDEO_UPLOAD_CHUNK_BYTES = 1 * 1024 * 1024; // 1 MB per chunk
 export const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_PAYMENT_PROOF_BYTES = 5 * 1024 * 1024; // 5 MB

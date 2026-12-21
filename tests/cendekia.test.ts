@@ -18,6 +18,7 @@ import {
   type CourseSummary,
 } from '../src/modules/course/domain/Course';
 import {
+  assertCanDisbursePayout,
   assertCanVerifyPaymentOrder,
   calculateProgressPercent,
   canWatchLesson,
@@ -27,10 +28,12 @@ import {
   type IEnrollmentRepository,
   type LearnerCourseSummary,
   type PaginatedPaymentOrdersResult,
+  type PaginatedPayoutOrdersResult,
   type PaymentOrderEntity,
 } from '../src/modules/enrollment/domain/Enrollment';
 import {
   renderCreatorNewOrderEmailHtml,
+  renderCreatorPayoutEmailHtml,
   renderPaymentInvoiceEmailHtml,
   renderPaymentRejectedEmailHtml,
   renderPaymentVerifiedEmailHtml,
@@ -43,6 +46,8 @@ import {
 } from '../src/shared/infrastructure/security';
 import {
   buildPaginationPages,
+  buildWhatsAppUrl,
+  calculatePaymentBreakdown,
   combineDurationSeconds,
   formatDurationSeconds,
   formatFileSize,
@@ -62,10 +67,17 @@ import {
   splitDurationSeconds,
 } from '../src/shared/utils/formatters';
 import {
+  lessonSummaryToPlainText,
+  sanitizeLessonHtml,
+  sanitizeSafeHref,
+} from '../src/shared/utils/sanitizeLessonHtml';
+import {
   DEFAULT_COURSE_THUMBNAIL,
   EMAIL_DELIVERY_STATUSES,
   INDONESIAN_BANKS,
   PAYMENT_STATUSES,
+  PAYOUT_STATUSES,
+  PLATFORM_FEE_PERCENT,
   PRICING_TYPES,
   USER_ROLES,
 } from '../src/shared/constants/platform';
@@ -106,10 +118,14 @@ import {
   VerifyPaymentOrderHandler,
   type CompleteLessonCommand,
   type CompleteLessonResult,
+  type DisburseCreatorPayoutCommand,
+  type DisburseCreatorPayoutResult,
   type EnrollOrCreateOrderCommand,
   type EnrollOrCreateOrderResult,
   type RejectPaymentOrderCommand,
   type RejectPaymentOrderResult,
+  type SubmitPaymentProofCommand,
+  type SubmitPaymentProofResult,
   type VerifyPaymentOrderCommand,
   type VerifyPaymentOrderResult,
 } from '../src/modules/enrollment/application/EnrollmentCommands';
@@ -119,6 +135,7 @@ import {
   type GetCertificateByCodeQuery,
   type GetClassroomStateQuery,
   type GetEmailLogByOrderQuery,
+  type ListCreatorPayoutsQuery,
   type ListLearnerDashboardQuery,
   type ListPaymentOrdersQuery,
 } from '../src/modules/enrollment/application/EnrollmentQueries';
@@ -144,7 +161,7 @@ describe('Domain Rules — Course & Pricing', () => {
   it('rejects paid courses without transfer bank configuration', () => {
     assert.throws(
       () => normalizeCoursePricing(PRICING_TYPES.PAID, 99000, null),
-      /rekening bank tujuan transfer wajib diisi/i
+      /rekening bank wajib diisi/i
     );
     assert.equal(normalizeCoursePricing(PRICING_TYPES.FREE, 50000, null), 0);
   });
@@ -169,6 +186,7 @@ describe('Domain Rules — Course & Pricing', () => {
       city: null,
       bio: null,
       profileCompleted: false,
+      creatorFeeAgreedAt: new Date(),
       createdAt: new Date(),
     };
     assert.equal(isCreatorPersonalInfoComplete(newCreator), false);
@@ -223,11 +241,16 @@ describe('Domain Rules — Video Access & Payment Verification', () => {
     );
   });
 
-  it('allows only the course owner (creator or admin) to verify manual payments', () => {
-    assert.doesNotThrow(() => assertCanVerifyPaymentOrder(5, USER_ROLES.CREATOR, 5));
+  it('allows only Admin to verify manual payments and disburse creator payouts', () => {
     assert.doesNotThrow(() => assertCanVerifyPaymentOrder(1, USER_ROLES.ADMIN, 1));
-    assert.throws(() => assertCanVerifyPaymentOrder(1, USER_ROLES.ADMIN, 5));
+    assert.doesNotThrow(() => assertCanVerifyPaymentOrder(1, USER_ROLES.ADMIN, 5));
+    assert.throws(() => assertCanVerifyPaymentOrder(5, USER_ROLES.CREATOR, 5));
     assert.throws(() => assertCanVerifyPaymentOrder(6, USER_ROLES.CREATOR, 5));
+    assert.throws(() => assertCanVerifyPaymentOrder(7, USER_ROLES.LEARNER, 5));
+
+    assert.doesNotThrow(() => assertCanDisbursePayout(USER_ROLES.ADMIN));
+    assert.throws(() => assertCanDisbursePayout(USER_ROLES.CREATOR));
+    assert.throws(() => assertCanDisbursePayout(USER_ROLES.LEARNER));
   });
 
   it('calculates bounded progress percentages accurately', () => {
@@ -240,6 +263,7 @@ describe('Domain Rules — Video Access & Payment Verification', () => {
 describe('Reusable Utilities, Security & HTML Invoice Email', () => {
   it('formats rupiah, durations, and slugs cleanly', () => {
     assert.equal(formatRupiah(0), 'Gratis');
+    assert.match(formatRupiah(0, { freeOnZero: false }), /^Rp\s*0$/);
     assert.match(formatRupiah(149000), /149\.000/);
     assert.equal(formatRupiahInput(95000), '95.000');
     assert.equal(formatRupiahInput(1250000), '1.250.000');
@@ -276,6 +300,30 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     assert.ok(INDONESIAN_BANKS.includes('SeaBank Indonesia'));
     assert.ok(INDONESIAN_BANKS.includes('Bank Jateng (BPD Jawa Tengah)'));
     assert.equal(slugifyText('Arsitektur Modular & CQRS!'), 'arsitektur-modular-cqrs');
+    assert.equal(PLATFORM_FEE_PERCENT, 10);
+    assert.deepEqual(calculatePaymentBreakdown(100000), {
+      basePriceIdr: 100000,
+      platformFeePercent: 10,
+      platformFeeIdr: 10000,
+      totalPayableIdr: 110000,
+    });
+    assert.deepEqual(calculatePaymentBreakdown(150000), {
+      basePriceIdr: 150000,
+      platformFeePercent: 10,
+      platformFeeIdr: 15000,
+      totalPayableIdr: 165000,
+    });
+    assert.deepEqual(calculatePaymentBreakdown(0), {
+      basePriceIdr: 0,
+      platformFeePercent: 0,
+      platformFeeIdr: 0,
+      totalPayableIdr: 0,
+    });
+    assert.equal(
+      buildWhatsAppUrl('0812-3456-7801', 'Halo Admin'),
+      'https://wa.me/6281234567801?text=Halo%20Admin'
+    );
+    assert.equal(buildWhatsAppUrl(null, 'Halo'), null);
   });
 
   it('classifies YouTube watch metadata for public, unlisted, private, embed-disabled, and unavailable videos', () => {
@@ -495,7 +543,83 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     assert.equal(verifySessionToken(`${token}tampered`), null);
   });
 
-  it('renders professional HTML invoice email with escaped values and exact bank transfer details', () => {
+  it('sanitizes CKEditor lesson HTML strictly against XSS, mXSS, and XSS-to-LFI payloads', () => {
+    // Preserve clean rich formatting and harden links/headings
+    const safeRich = sanitizeLessonHtml(
+      '<h1>Ringkasan</h1><p>Belajar <strong>SQL aman</strong> dan <em>validasi</em>.</p><ul><li>Langkah 1</li></ul><pre><code>SELECT 1;</code></pre><table><thead><tr><th colspan="99">Judul</th></tr></thead><tbody><tr><td>Isi</td></tr></tbody></table><a href="https://docs.astro.build/en/guides/">Docs</a><a href="mailto:help@cendekia.id">Email</a>'
+    );
+    assert.ok(safeRich);
+    assert.ok(safeRich.includes('<h3>Ringkasan</h3>'));
+    assert.ok(!safeRich.includes('<h1>'));
+    assert.ok(safeRich.includes('<strong>SQL aman</strong>'));
+    assert.ok(safeRich.includes('<ul><li>Langkah 1</li></ul>'));
+    assert.ok(safeRich.includes('<pre><code>SELECT 1;</code></pre>'));
+    assert.ok(safeRich.includes('colspan="20"'));
+    assert.ok(
+      safeRich.includes(
+        '<a href="https://docs.astro.build/en/guides/" target="_blank" rel="noopener noreferrer nofollow">Docs</a>'
+      )
+    );
+    assert.ok(safeRich.includes('<a href="mailto:help@cendekia.id">Email</a>'));
+
+    // Strip XSS, event handlers, style, svg, iframe, object/embed, and XSS-to-LFI schemes
+    const malicious = sanitizeLessonHtml(
+      [
+        '<p onclick="alert(1)" style="background:url(javascript:alert(1))" data-x="1">Teks aman</p>',
+        '<script>alert("xss")</script>',
+        '<style>body{display:none}</style>',
+        '<img src="file:///etc/passwd" onerror="alert(1)" />',
+        '<svg onload="alert(1)"><script>bad()</script></svg>',
+        '<iframe src="file:///etc/passwd"></iframe>',
+        '<object data="php://filter/resource=index.php"></object>',
+        '<embed src="/etc/passwd">',
+        '<a href="javascript:alert(1)">JSLink</a>',
+        '<a href="java&#x09;script:alert(1)">EncodedJS</a>',
+        '<a href="data:text/html,<script>alert(1)</script>">DataLink</a>',
+        '<a href="file:///etc/passwd">FileLink</a>',
+        '<a href="php://filter/convert.base64-encode/resource=.env">PhpLink</a>',
+        '<a href="../../.env">TraversalLink</a>',
+        '<a href="//evil.example/payload">ProtoRel</a>',
+      ].join('')
+    );
+    assert.ok(malicious);
+    assert.ok(malicious.includes('<p>Teks aman</p>'));
+    assert.ok(!malicious.includes('<script'));
+    assert.ok(!malicious.includes('alert('));
+    assert.ok(!malicious.includes('onclick'));
+    assert.ok(!malicious.includes('onerror'));
+    assert.ok(!malicious.includes('onload'));
+    assert.ok(!malicious.includes('style='));
+    assert.ok(!malicious.includes('data-x='));
+    assert.ok(!malicious.includes('<img'));
+    assert.ok(!malicious.includes('<svg'));
+    assert.ok(!malicious.includes('<iframe'));
+    assert.ok(!malicious.includes('<object'));
+    assert.ok(!malicious.includes('<embed'));
+    assert.ok(!malicious.includes('file://'));
+    assert.ok(!malicious.includes('php://'));
+    assert.ok(!malicious.includes('javascript:'));
+    assert.ok(!malicious.includes('data:text/html'));
+    assert.ok(!malicious.includes('../../.env'));
+    assert.ok(!malicious.includes('//evil.example'));
+    assert.ok(malicious.includes('<span>JSLink</span>'));
+    assert.ok(malicious.includes('<span>FileLink</span>'));
+
+    // Empty editor HTML or script-only payloads normalize to null
+    assert.equal(sanitizeLessonHtml('<p>&nbsp;</p>'), null);
+    assert.equal(sanitizeLessonHtml('<p><br></p>'), null);
+    assert.equal(sanitizeLessonHtml('<script>alert(1)</script>'), null);
+    assert.equal(sanitizeSafeHref('https://example.com/path?a=1'), 'https://example.com/path?a=1');
+    assert.equal(sanitizeSafeHref('file:///etc/passwd'), null);
+    assert.equal(sanitizeSafeHref('javascript:alert(1)'), null);
+    assert.equal(sanitizeSafeHref('../secret.txt'), null);
+    assert.equal(
+      lessonSummaryToPlainText('<p>Halo <strong>peserta</strong></p><ul><li>Poin 1</li></ul>'),
+      'Halo peserta Poin 1'
+    );
+  });
+
+  it('renders professional HTML invoice email with escaped values, 10% fee breakdown, and Admin transfer details', () => {
     const html = renderPaymentInvoiceEmailHtml({
       orderCode: 'CDK-20261211-TEST',
       buyerName: 'Siti <script>alert(1)</script>',
@@ -503,23 +627,33 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
       courseTitle: 'Desain Sistem Modular',
       courseSlug: 'desain-sistem-modular',
       creatorName: 'Dr. Larasati',
-      amountIdr: 125000,
-      bankName: 'Bank Syariah Indonesia (BSI)',
-      bankAccountNumber: '7190028831',
-      bankAccountHolder: 'Larasati Wibowo',
+      basePriceIdr: 100000,
+      platformFeeIdr: 10000,
+      amountIdr: 110000,
+      bankName: 'Bank Central Asia (BCA)',
+      bankAccountNumber: '7420981145',
+      bankAccountHolder: 'Admin Cendekia',
       createdAt: new Date('2026-12-11T09:00:00Z'),
     });
 
     assert.ok(html.includes('CDK-20261211-TEST'));
-    assert.ok(html.includes('Bank Syariah Indonesia (BSI)'));
-    assert.ok(html.includes('7190028831'));
-    assert.ok(html.includes('Larasati Wibowo'));
+    assert.ok(html.includes('Bank Central Asia (BCA)'));
+    assert.ok(html.includes('7420981145'));
+    assert.ok(html.includes('Admin Cendekia'));
     assert.ok(html.includes('Desain Sistem Modular'));
+    assert.ok(html.includes('Biaya Aplikasi (10%)'));
+    assert.ok(html.includes('100.000'));
+    assert.ok(html.includes('10.000'));
+    assert.ok(html.includes('110.000'));
+    assert.ok(html.includes('/pelatihan/desain-sistem-modular#konfirmasi'));
+    assert.ok(html.includes('mailto:halo@cendekia.id'));
+    assert.ok(!html.includes('Chat Admin WhatsApp'));
+    assert.ok(!html.includes('wa.me'));
     assert.ok(!html.includes('<script>alert(1)</script>'));
     assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
   });
 
-  it('renders escaped HTML emails for verified (ACC) and rejected (Cancel) payment orders', () => {
+  it('renders escaped HTML emails for verified (ACC), rejected (Cancel), new order, and creator payout', () => {
     const baseData: PaymentStatusEmailData = {
       orderCode: 'CDK-20261214-751D',
       buyerName: 'Adam <img src=x>',
@@ -527,10 +661,12 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
       courseTitle: 'Analisis Data & Riset',
       courseSlug: 'analisis-data-riset',
       creatorName: 'Dr. Larasati Wibowo',
-      amountIdr: 95000,
-      bankName: 'Bank Mandiri',
-      bankAccountNumber: '1330028491024',
-      bankAccountHolder: 'Larasati Wibowo',
+      basePriceIdr: 95000,
+      platformFeeIdr: 9500,
+      amountIdr: 104500,
+      bankName: 'Bank Central Asia (BCA)',
+      bankAccountNumber: '7420981145',
+      bankAccountHolder: 'Raka Pratama',
       verificationNote: 'Catatan <script>bad()</script> verifikasi.',
       processedAt: new Date('2026-12-14T13:55:00Z'),
     };
@@ -538,6 +674,8 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     const verifiedHtml = renderPaymentVerifiedEmailHtml(baseData);
     assert.ok(verifiedHtml.includes('SUDAH DIBAYAR (ACC)'));
     assert.ok(verifiedHtml.includes('CDK-20261214-751D'));
+    assert.ok(verifiedHtml.includes('Biaya Aplikasi (10%)'));
+    assert.ok(verifiedHtml.includes('104.500'));
     assert.ok(verifiedHtml.includes('/belajar/analisis-data-riset'));
     assert.ok(verifiedHtml.includes('Mulai Belajar Sekarang'));
     assert.ok(!verifiedHtml.includes('<script>bad()</script>'));
@@ -546,6 +684,7 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     const rejectedHtml = renderPaymentRejectedEmailHtml(baseData);
     assert.ok(rejectedHtml.includes('DIBATALKAN / DITOLAK'));
     assert.ok(rejectedHtml.includes('CDK-20261214-751D'));
+    assert.ok(rejectedHtml.includes('Biaya Aplikasi (10%)'));
     assert.ok(rejectedHtml.includes('/pelatihan/analisis-data-riset'));
     assert.ok(rejectedHtml.includes('Catatan &lt;script&gt;bad()&lt;/script&gt; verifikasi.'));
 
@@ -556,22 +695,77 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
       buyerName: 'Adam Furqon',
       buyerEmail: 'adam@example.com',
       courseTitle: 'Analisis Data & Riset',
-      amountIdr: 95000,
-      bankName: 'Bank Mandiri',
-      bankAccountNumber: '1330028491024',
-      bankAccountHolder: 'Larasati Wibowo',
+      basePriceIdr: 95000,
+      platformFeeIdr: 9500,
+      amountIdr: 104500,
+      bankName: 'Bank Central Asia (BCA)',
+      bankAccountNumber: '7420981145',
+      bankAccountHolder: 'Raka Pratama',
       createdAt: new Date('2026-12-14T13:55:00Z'),
     });
     assert.ok(creatorHtml.includes('MENUNGGU VERIFIKASI TRANSFER'));
     assert.ok(creatorHtml.includes('CDK-20261214-751D'));
     assert.ok(creatorHtml.includes('adam@example.com'));
-    assert.ok(creatorHtml.includes('1330028491024'));
+    assert.ok(creatorHtml.includes('7420981145'));
+    assert.ok(creatorHtml.includes('104.500'));
     assert.ok(creatorHtml.includes('/studio'));
     assert.ok(!creatorHtml.includes('<svg>'));
     assert.ok(creatorHtml.includes('&lt;svg&gt;'));
+
+    const proofAdminHtml = renderCreatorNewOrderEmailHtml({
+      orderCode: 'CDK-20261214-751D',
+      recipientRole: 'ADMIN',
+      recipientName: 'Tim Admin Cendekia',
+      recipientEmail: 'halo@cendekia.id',
+      proofUploaded: true,
+      proofUpdated: true,
+      proofFileName: 'bukti-bca-<img src=x>.jpg',
+      proofViewUrl: 'https://akademik.fishiden.com/api/orders/77/proof',
+      proofNote: 'Transfer dari BCA a.n. Adam',
+      creatorName: 'Dr. Larasati Wibowo',
+      creatorEmail: 'larasati@example.com',
+      buyerName: 'Adam Furqon',
+      buyerEmail: 'adam@example.com',
+      courseTitle: 'Analisis Data & Riset',
+      basePriceIdr: 95000,
+      platformFeeIdr: 9500,
+      amountIdr: 104500,
+      bankName: 'Bank Central Asia (BCA)',
+      bankAccountNumber: '7420981145',
+      bankAccountHolder: 'Raka Pratama',
+      createdAt: new Date('2026-12-14T14:15:00Z'),
+    });
+    assert.ok(proofAdminHtml.includes('PEMBARUAN BUKTI TRANSFER'));
+    assert.ok(proofAdminHtml.includes('Adam Furqon'));
+    assert.ok(proofAdminHtml.includes('Dr. Larasati Wibowo'));
+    assert.ok(proofAdminHtml.includes('104.500'));
+    assert.ok(proofAdminHtml.includes('bukti-bca-&lt;img src=x&gt;.jpg'));
+    assert.ok(!proofAdminHtml.includes('<img src=x>'));
+    assert.ok(proofAdminHtml.includes('https://akademik.fishiden.com/api/orders/77/proof'));
+
+    const payoutHtml = renderCreatorPayoutEmailHtml({
+      orderCode: 'CDK-20261214-751D',
+      creatorName: 'Dr. Larasati <svg>',
+      creatorEmail: 'larasati@example.com',
+      courseTitle: 'Analisis Data & Riset',
+      buyerName: 'Adam Furqon',
+      payoutAmountIdr: 95000,
+      platformFeeIdr: 9500,
+      totalBuyerPaidIdr: 104500,
+      payoutBankName: 'Bank Mandiri',
+      payoutAccountNumber: '1330028491024',
+      payoutAccountHolder: 'Larasati Wibowo',
+      payoutNote: 'Ref <script>x</script> #TRF-01',
+      payoutAt: new Date('2026-12-14T15:00:00Z'),
+    });
+    assert.ok(payoutHtml.includes('DANA SUDAH DICAIRKAN'));
+    assert.ok(payoutHtml.includes('95.000'));
+    assert.ok(payoutHtml.includes('1330028491024'));
+    assert.ok(!payoutHtml.includes('<script>x</script>'));
+    assert.ok(payoutHtml.includes('&lt;svg&gt;'));
   });
 
-  it('dispatches mailer notifications and persists email logs when verifying or rejecting an order', async () => {
+  it('dispatches mailer notifications, sets UNPAID creator payout, and enforces Admin-only verification', async () => {
     const baseOrder: PaymentOrderEntity = {
       id: 77,
       orderCode: 'CDK-20261214-MOCK',
@@ -581,17 +775,34 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
       courseSlug: 'pelatihan-uji-mailer',
       creatorId: 3,
       creatorName: 'Creator Mock',
-      amountIdr: 95000,
-      bankName: 'Bank Mandiri',
-      bankAccountNumber: '1330028491024',
-      bankAccountHolder: 'Creator Mock',
+      creatorRole: USER_ROLES.CREATOR,
+      creatorEmail: 'creator@example.com',
+      creatorPhone: '081234567890',
+      creatorPayoutBankName: 'Bank Mandiri',
+      creatorPayoutAccountNumber: '1330028491024',
+      creatorPayoutAccountHolder: 'Creator Mock',
+      basePriceIdr: 95000,
+      platformFeeIdr: 9500,
+      amountIdr: 104500,
+      bankName: 'Bank Central Asia (BCA)',
+      bankAccountNumber: '7420981145',
+      bankAccountHolder: 'Admin Mock',
       buyerName: 'Peserta Mock',
       buyerEmail: 'peserta@example.com',
       status: PAYMENT_STATUSES.PENDING,
       expiresAt: null,
+      paymentProofUrl: null,
+      paymentProofNote: null,
+      paymentConfirmedAt: null,
       verificationNote: null,
       verifiedBy: null,
       verifiedAt: null,
+      payoutStatus: PAYOUT_STATUSES.NOT_APPLICABLE,
+      payoutAmountIdr: 0,
+      payoutAt: null,
+      payoutBy: null,
+      payoutNote: null,
+      payoutProofUrl: null,
       createdAt: new Date(),
       latestEmailLogId: null,
       latestEmailDeliveryStatus: null,
@@ -608,6 +819,8 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
         status: PaymentOrderEntity['status'];
         verifiedBy: number;
         verificationNote: string | null;
+        payoutStatus?: PaymentOrderEntity['payoutStatus'];
+        payoutAmountIdr?: number;
       }) => {
         currentOrder = {
           ...currentOrder,
@@ -615,6 +828,8 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
           verifiedBy: input.verifiedBy,
           verifiedAt: new Date(),
           verificationNote: input.verificationNote,
+          payoutStatus: input.payoutStatus ?? currentOrder.payoutStatus,
+          payoutAmountIdr: input.payoutAmountIdr ?? currentOrder.payoutAmountIdr,
         };
         return currentOrder;
       },
@@ -648,6 +863,9 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
       sendCreatorNewOrderEmail: async () => {
         throw new Error('unexpected creator new-order call');
       },
+      sendCreatorPayoutEmail: async () => {
+        throw new Error('unexpected creator payout call');
+      },
       sendPaymentVerifiedEmail: async (data) => {
         sentEvents.push({ kind: 'verified', to: data.buyerEmail, note: data.verificationNote });
         return {
@@ -669,28 +887,42 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     };
 
     const verifyHandler = new VerifyPaymentOrderHandler(repoStub, emailRepoStub, mailerStub);
+    await assert.rejects(
+      () =>
+        verifyHandler.handle({
+          type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
+          actorId: 3,
+          actorRole: USER_ROLES.CREATOR,
+          orderId: baseOrder.id,
+          verificationNote: 'Creator coba verify sendiri',
+        }),
+      /Hanya Admin/i
+    );
+
     const verified = await verifyHandler.handle({
       type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
-      actorId: 3,
-      actorRole: USER_ROLES.CREATOR,
+      actorId: 1,
+      actorRole: USER_ROLES.ADMIN,
       orderId: baseOrder.id,
       verificationNote: 'Mutasi cocok',
     });
     assert.equal(verified.emailLog.deliveryStatus, EMAIL_DELIVERY_STATUSES.SENT);
     assert.equal(verified.order.latestEmailDeliveryStatus, EMAIL_DELIVERY_STATUSES.SENT);
+    assert.equal(verified.order.payoutStatus, PAYOUT_STATUSES.UNPAID);
+    assert.equal(verified.order.payoutAmountIdr, 95000);
     assert.deepEqual(sentEvents[0], {
       kind: 'verified',
       to: 'peserta@example.com',
       note: 'Mutasi cocok',
     });
 
-    // Reset to PENDING and test rejection email dispatch
+    // Reset to PENDING and test rejection email dispatch (Admin only)
     currentOrder = { ...baseOrder };
     const rejectHandler = new RejectPaymentOrderHandler(repoStub, emailRepoStub, mailerStub);
     const rejected = await rejectHandler.handle({
       type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
-      actorId: 3,
-      actorRole: USER_ROLES.CREATOR,
+      actorId: 1,
+      actorRole: USER_ROLES.ADMIN,
       orderId: baseOrder.id,
       verificationNote: 'Dana belum masuk',
     });
@@ -723,18 +955,34 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     const mediator = getMediator();
     const stamp = Date.now();
 
-    // 1. Self-register new Creator (immediately active)
+    // 1. Self-register new Creator requires explicit 10% platform fee consent
+    await assert.rejects(
+      () =>
+        mediator.send<AuthSessionResult>({
+          type: AUTH_COMMAND_TYPES.REGISTER_USER,
+          fullName: 'Creator Tanpa Persetujuan',
+          email: `creator-noagree-${stamp}@cendekia.test`,
+          password: 'password123',
+          registerAsCreator: true,
+          acceptedCreatorFeeTerms: false,
+          professionLabel: 'Dosen Sistem Informasi',
+        } satisfies RegisterUserCommand),
+      /biaya aplikasi 10%|ketentuan/i
+    );
+
     const creatorReg = await mediator.send<AuthSessionResult>({
       type: AUTH_COMMAND_TYPES.REGISTER_USER,
       fullName: 'Creator Uji Integrasi',
       email: `creator-test-${stamp}@cendekia.test`,
       password: 'password123',
       registerAsCreator: true,
+      acceptedCreatorFeeTerms: true,
       professionLabel: 'Dosen Sistem Informasi',
     } satisfies RegisterUserCommand);
     createdUserIds.push(creatorReg.user.id);
     assert.equal(creatorReg.user.role, USER_ROLES.CREATOR);
     assert.equal(creatorReg.user.profileCompleted, false);
+    assert.ok(creatorReg.user.creatorFeeAgreedAt instanceof Date);
 
     // 1b. Creator onboarding Step 1 rejects incomplete personal profile and accepts complete info
     await assert.rejects(
@@ -867,11 +1115,19 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
       courseId: course.id,
       moduleId: mod.id,
       title: 'Video Preview Gratis',
+      summary:
+        "'; DROP TABLE course_lessons; -- <p>Ringkasan <strong>aman</strong></p><script>alert('xss')</script><img src=\"file:///etc/passwd\" onerror=\"alert(1)\"><a href=\"javascript:alert(1)\">bad</a><a href=\"https://example.com/panduan\">panduan</a>",
       videoUrl: '/videos/sample-lesson.mp4',
       durationSeconds: 512,
       isFreePreview: true,
     } satisfies AddCourseLessonCommand);
     assert.equal(l1.durationSeconds, 512);
+    assert.ok(l1.summary?.includes('<p>Ringkasan <strong>aman</strong></p>'));
+    assert.ok(l1.summary?.includes('https://example.com/panduan'));
+    assert.ok(!l1.summary?.includes('<script'));
+    assert.ok(!l1.summary?.includes('file:///etc/passwd'));
+    assert.ok(!l1.summary?.includes('javascript:'));
+    assert.ok(!l1.summary?.includes('onerror'));
 
     const l2 = await mediator.send<CourseLessonEntity>({
       type: COURSE_COMMAND_TYPES.ADD_LESSON,
@@ -908,27 +1164,72 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     } satisfies ToggleLessonPreviewCommand);
     assert.equal(toggledOff.isFreePreview, false);
 
-    // 5. Buyer selects the 2nd registered bank (BSI) and clicks pay -> Order + Professional HTML Email use BSI
+    // 4d. Prepare isolated Admin account (with own bank & own course) to verify centralized Admin escrow,
+    //     cross-creator payment verification, creator payout tracking, and strict course/bank isolation
+    const db = getDatabasePool();
+    const adminReg = await mediator.send<AuthSessionResult>({
+      type: AUTH_COMMAND_TYPES.REGISTER_USER,
+      fullName: 'Admin Uji Isolasi',
+      email: `admin-iso-${stamp}@cendekia.test`,
+      password: 'password123',
+      registerAsCreator: true,
+      acceptedCreatorFeeTerms: true,
+    } satisfies RegisterUserCommand);
+    createdUserIds.push(adminReg.user.id);
+    await db.execute(`UPDATE users SET role = 'ADMIN' WHERE id = ?`, [adminReg.user.id]);
+
+    const adminBank = await mediator.send<CreatorBankAccountEntity>({
+      type: COURSE_COMMAND_TYPES.ADD_BANK_ACCOUNT,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      bankName: 'Bank Mandiri',
+      accountNumber: '1330099988877',
+      accountHolderName: 'Admin Uji Isolasi',
+      isPrimary: true,
+    } satisfies AddCreatorBankAccountCommand);
+
+    const adminCourse = await mediator.send<CourseDetail>({
+      type: COURSE_COMMAND_TYPES.CREATE_COURSE,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      title: `Pelatihan Milik Admin ${stamp}`,
+      subtitle: 'Pelatihan khusus milik akun admin untuk pengujian isolasi data.',
+      description: 'Materi khusus milik admin yang hanya dikelola oleh akun admin pembuatnya sendiri.',
+      levelLabel: 'Pemula',
+      pricingType: PRICING_TYPES.FREE,
+      priceIdr: 0,
+      bankAccount: null,
+      isPublished: true,
+    } satisfies CreateCourseCommand);
+
+    // 5. Buyer checks out Creator's 95.000 course -> pays 95.000 + 10% fee (104.500) to Admin's centralized bank!
     const checkout = await mediator.send<EnrollOrCreateOrderResult>({
       type: ENROLLMENT_COMMAND_TYPES.ENROLL_OR_CREATE_ORDER,
       userId: learnerReg.user.id,
       courseId: course.id,
-      selectedBankAccountNumber: secondBank.accountNumber,
+      selectedBankAccountNumber: adminBank.accountNumber,
     } satisfies EnrollOrCreateOrderCommand);
 
     assert.equal(checkout.mode, 'PAYMENT_ORDER_CREATED');
     assert.ok(checkout.order);
-    assert.equal(checkout.order.bankName, 'Bank Syariah Indonesia (BSI)');
-    assert.equal(checkout.order.bankAccountNumber, '7190028831');
-    assert.ok(checkout.emailLog?.htmlBody.includes('7190028831'));
+    assert.equal(checkout.order.basePriceIdr, 95000);
+    assert.equal(checkout.order.platformFeeIdr, 9500);
+    assert.equal(checkout.order.amountIdr, 104500);
+    assert.equal(checkout.order.bankName, 'Bank Mandiri');
+    assert.equal(checkout.order.bankAccountNumber, adminBank.accountNumber);
+    assert.notEqual(checkout.order.bankAccountNumber, secondBank.accountNumber);
+    assert.ok(checkout.emailLog?.htmlBody.includes(adminBank.accountNumber));
+    assert.ok(checkout.emailLog?.htmlBody.includes('Biaya Aplikasi (10%)'));
+    assert.ok(checkout.emailLog?.htmlBody.includes('104.500'));
+    assert.ok(checkout.emailLog?.htmlBody.includes(`/pelatihan/${course.slug}#konfirmasi`));
     assert.ok(checkout.creatorEmailLog);
     assert.equal(checkout.creatorEmailLog.recipientEmail, creatorReg.user.email);
     assert.ok(checkout.creatorEmailLog.subject.includes('Pesanan Baru'));
     assert.ok(checkout.creatorEmailLog.htmlBody.includes(learnerReg.user.email));
-    assert.ok(checkout.creatorEmailLog.htmlBody.includes('7190028831'));
+    assert.ok(checkout.creatorEmailLog.htmlBody.includes(adminBank.accountNumber));
     assert.ok(checkout.creatorEmailLog.htmlBody.includes('/studio'));
 
-    // Buyer invoice remains the latest email log for Email Tagihan preview
+    // Buyer invoice remains the latest buyer-targeted email log for Email Tagihan preview
     const latestPendingEmail = await mediator.query<EmailLogEntity | null>({
       type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
       actorId: creatorReg.user.id,
@@ -942,12 +1243,54 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
       type: ENROLLMENT_COMMAND_TYPES.ENROLL_OR_CREATE_ORDER,
       userId: learnerReg.user.id,
       courseId: course.id,
-      selectedBankAccountNumber: secondBank.accountNumber,
+      selectedBankAccountNumber: adminBank.accountNumber,
     } satisfies EnrollOrCreateOrderCommand);
     assert.equal(repeatCheckout.order?.id, checkout.order.id);
     assert.equal(repeatCheckout.creatorEmailLog, null);
 
-    // Verify deleting primary bank promotes remaining bank cleanly
+    // 5b. Buyer submits bank transfer proof (reject non-owner; accept owner)
+    const pendingOrderId = checkout.order.id;
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.SUBMIT_PAYMENT_PROOF,
+          userId: creatorReg.user.id,
+          orderId: pendingOrderId,
+          proofUrl: 'payment-proofs/unauthorized.jpg',
+          proofNote: 'Bukan pembeli',
+        } satisfies SubmitPaymentProofCommand),
+      /milik Anda sendiri/i
+    );
+
+    const proofResult = await mediator.send<SubmitPaymentProofResult>({
+      type: ENROLLMENT_COMMAND_TYPES.SUBMIT_PAYMENT_PROOF,
+      userId: learnerReg.user.id,
+      orderId: pendingOrderId,
+      proofUrl: `payment-proofs/order-${pendingOrderId}.jpg`,
+      proofOriginalFileName: 'resi-bca-awal.jpg',
+      proofNote: 'Transfer dari BCA a.n. Peserta Uji',
+    } satisfies SubmitPaymentProofCommand);
+    assert.equal(proofResult.order.paymentProofUrl, `payment-proofs/order-${pendingOrderId}.jpg`);
+    assert.equal(proofResult.order.paymentProofNote, 'Transfer dari BCA a.n. Peserta Uji');
+    assert.ok(proofResult.order.paymentConfirmedAt instanceof Date);
+    assert.equal(proofResult.adminEmailLog?.recipientEmail, 'halo@cendekia.id');
+    assert.ok(proofResult.adminEmailLog?.subject.includes('Konfirmasi Bukti Transfer'));
+    assert.ok(proofResult.adminEmailLog?.htmlBody.includes('resi-bca-awal.jpg'));
+    assert.ok(proofResult.adminEmailLog?.htmlBody.includes('104.500'));
+
+    const updatedProofResult = await mediator.send<SubmitPaymentProofResult>({
+      type: ENROLLMENT_COMMAND_TYPES.SUBMIT_PAYMENT_PROOF,
+      userId: learnerReg.user.id,
+      orderId: pendingOrderId,
+      proofUrl: `payment-proofs/order-${pendingOrderId}-rev2.pdf`,
+      proofOriginalFileName: 'resi-bca-revisi.pdf',
+      proofNote: 'Pembaruan resi transfer',
+    } satisfies SubmitPaymentProofCommand);
+    assert.equal(updatedProofResult.adminEmailLog?.recipientEmail, 'halo@cendekia.id');
+    assert.ok(updatedProofResult.adminEmailLog?.subject.includes('Pembaruan Bukti Transfer'));
+    assert.ok(updatedProofResult.adminEmailLog?.htmlBody.includes('resi-bca-revisi.pdf'));
+
+    // Verify deleting primary bank promotes remaining Creator payout bank (BSI 7190028831) cleanly
     await mediator.send<{ deleted: true }>({
       type: COURSE_COMMAND_TYPES.DELETE_BANK_ACCOUNT,
       actorId: creatorReg.user.id,
@@ -962,7 +1305,7 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     assert.equal(remainingBanks[0].id, secondBank.id);
     assert.equal(remainingBanks[0].isPrimary, true);
 
-    // 6. Buyer cannot complete lesson before manual payment verification
+    // 6. Buyer cannot complete lesson before Admin manual payment verification
     await assert.rejects(
       () =>
         mediator.send({
@@ -974,42 +1317,169 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
       /verifikasi manual/i
     );
 
-    // 7. Creator manually verifies payment -> unlocks full course enrollment + logs ACC email
-    const verified = await mediator.send<VerifyPaymentOrderResult>({
-      type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
-      actorId: creatorReg.user.id,
-      actorRole: creatorReg.user.role,
-      orderId: checkout.order.id,
-      verificationNote: 'Transfer BNI cocok',
-    } satisfies VerifyPaymentOrderCommand);
-    assert.equal(verified.order.status, 'VERIFIED');
-    assert.equal(verified.enrollment.accessType, 'PAID_VERIFIED');
-    assert.equal(verified.emailLog.recipientEmail, learnerReg.user.email);
-    assert.ok(verified.emailLog.subject.includes('Pembayaran Terverifikasi'));
-    assert.ok(verified.emailLog.htmlBody.includes('Transfer BNI cocok'));
-    assert.ok(verified.emailLog.htmlBody.includes(`/belajar/${course.slug}`));
-    assert.equal(verified.order.latestEmailLogId, verified.emailLog.id);
-
-    const latestVerifiedEmail = await mediator.query<EmailLogEntity | null>({
-      type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
-      actorId: creatorReg.user.id,
-      actorRole: creatorReg.user.role,
-      orderId: checkout.order.id,
-    } satisfies GetEmailLogByOrderQuery);
-    assert.equal(latestVerifiedEmail?.id, verified.emailLog.id);
-
-    // Re-verifying an already verified order is rejected cleanly without duplicate email
-    const verifiedOrderId = checkout.order.id;
+    // 7. Creator CANNOT verify payment directly; Admin opens scope='others' and verifies Creator's order
     await assert.rejects(
       () =>
         mediator.send({
           type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
           actorId: creatorReg.user.id,
           actorRole: creatorReg.user.role,
-          orderId: verifiedOrderId,
+          orderId: pendingOrderId,
+          verificationNote: 'Creator tidak boleh ACC sendiri',
+        } satisfies VerifyPaymentOrderCommand),
+      /Hanya Admin/i
+    );
+
+    const adminOwnOrdersBefore = await mediator.query<PaginatedPaymentOrdersResult>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_PAYMENT_ORDERS,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      scope: 'own',
+      status: 'ALL',
+      page: 1,
+      pageSize: 20,
+    } satisfies ListPaymentOrdersQuery);
+    assert.equal(adminOwnOrdersBefore.totalItems, 0);
+    assert.ok(adminOwnOrdersBefore.otherCreatorsPendingCount >= 1);
+
+    const adminOthersOrders = await mediator.query<PaginatedPaymentOrdersResult>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_PAYMENT_ORDERS,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      scope: 'others',
+      creatorFilterId: creatorReg.user.id,
+      status: 'PENDING',
+      page: 1,
+      pageSize: 20,
+    } satisfies ListPaymentOrdersQuery);
+    assert.equal(adminOthersOrders.totalItems, 1);
+    assert.equal(adminOthersOrders.items[0].id, pendingOrderId);
+    assert.equal(
+      adminOthersOrders.items[0].paymentProofUrl,
+      `payment-proofs/order-${pendingOrderId}-rev2.pdf`
+    );
+
+    const verified = await mediator.send<VerifyPaymentOrderResult>({
+      type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      orderId: pendingOrderId,
+      verificationNote: 'Transfer Mandiri ke Admin cocok',
+    } satisfies VerifyPaymentOrderCommand);
+    assert.equal(verified.order.status, 'VERIFIED');
+    assert.equal(verified.order.payoutStatus, PAYOUT_STATUSES.UNPAID);
+    assert.equal(verified.order.payoutAmountIdr, 95000);
+    assert.equal(verified.enrollment.accessType, 'PAID_VERIFIED');
+    assert.equal(verified.emailLog.recipientEmail, learnerReg.user.email);
+    assert.ok(verified.emailLog.subject.includes('Pembayaran Terverifikasi'));
+    assert.ok(verified.emailLog.htmlBody.includes('Transfer Mandiri ke Admin cocok'));
+    assert.ok(verified.emailLog.htmlBody.includes('Biaya Aplikasi (10%)'));
+    assert.ok(verified.emailLog.htmlBody.includes('104.500'));
+    assert.ok(verified.emailLog.htmlBody.includes(`/belajar/${course.slug}`));
+    assert.equal(verified.order.latestEmailLogId, verified.emailLog.id);
+
+    const latestVerifiedEmail = await mediator.query<EmailLogEntity | null>({
+      type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      orderId: pendingOrderId,
+    } satisfies GetEmailLogByOrderQuery);
+    assert.equal(latestVerifiedEmail?.id, verified.emailLog.id);
+
+    // Re-verifying an already verified order is rejected cleanly without duplicate email
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          orderId: pendingOrderId,
         } satisfies VerifyPaymentOrderCommand),
       /sudah diverifikasi/i
     );
+
+    // 7b. Creator Payout Tracking & Disbursement: appears as UNPAID -> Admin disburses -> PAID + Creator email
+    const unpaidPayoutsAdmin = await mediator.query<PaginatedPayoutOrdersResult>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_CREATOR_PAYOUTS,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      creatorFilterId: creatorReg.user.id,
+      payoutFilter: 'UNPAID',
+      page: 1,
+      pageSize: 10,
+    } satisfies ListCreatorPayoutsQuery);
+    assert.equal(unpaidPayoutsAdmin.totalItems, 1);
+    assert.equal(unpaidPayoutsAdmin.items[0].id, pendingOrderId);
+    assert.equal(unpaidPayoutsAdmin.items[0].creatorPayoutBankName, 'Bank Syariah Indonesia (BSI)');
+    assert.equal(unpaidPayoutsAdmin.items[0].creatorPayoutAccountNumber, '7190028831');
+    assert.equal(unpaidPayoutsAdmin.summary.unpaidCount, 1);
+    assert.equal(unpaidPayoutsAdmin.summary.unpaidAmountIdr, 95000);
+    assert.equal(unpaidPayoutsAdmin.summary.totalPlatformFeeIdr, 9500);
+
+    const creatorOwnPayouts = await mediator.query<PaginatedPayoutOrdersResult>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_CREATOR_PAYOUTS,
+      actorId: creatorReg.user.id,
+      actorRole: creatorReg.user.role,
+      payoutFilter: 'ALL',
+      page: 1,
+      pageSize: 10,
+    } satisfies ListCreatorPayoutsQuery);
+    assert.equal(creatorOwnPayouts.totalItems, 1);
+    assert.equal(creatorOwnPayouts.summary.unpaidAmountIdr, 95000);
+
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.DISBURSE_CREATOR_PAYOUT,
+          actorId: creatorReg.user.id,
+          actorRole: creatorReg.user.role,
+          orderId: pendingOrderId,
+          payoutNote: 'Creator coba cairkan sendiri',
+        } satisfies DisburseCreatorPayoutCommand),
+      /Hanya Admin/i
+    );
+
+    const disbursed = await mediator.send<DisburseCreatorPayoutResult>({
+      type: ENROLLMENT_COMMAND_TYPES.DISBURSE_CREATOR_PAYOUT,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      orderId: pendingOrderId,
+      payoutNote: 'Transfer pencairan BSI Ref #PY-001',
+      payoutProofUrl: `payout-proofs/payout-${pendingOrderId}.jpg`,
+    } satisfies DisburseCreatorPayoutCommand);
+    assert.equal(disbursed.order.payoutStatus, PAYOUT_STATUSES.PAID);
+    assert.equal(disbursed.order.payoutAmountIdr, 95000);
+    assert.equal(disbursed.order.payoutNote, 'Transfer pencairan BSI Ref #PY-001');
+    assert.equal(disbursed.order.payoutProofUrl, `payout-proofs/payout-${pendingOrderId}.jpg`);
+    assert.ok(disbursed.order.payoutAt instanceof Date);
+    assert.equal(disbursed.emailLog?.recipientEmail, creatorReg.user.email);
+    assert.ok(disbursed.emailLog?.htmlBody.includes('95.000'));
+    assert.ok(disbursed.emailLog?.htmlBody.includes('7190028831'));
+
+    await assert.rejects(
+      () =>
+        mediator.send({
+          type: ENROLLMENT_COMMAND_TYPES.DISBURSE_CREATOR_PAYOUT,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
+          orderId: pendingOrderId,
+        } satisfies DisburseCreatorPayoutCommand),
+      /sudah dicairkan/i
+    );
+
+    const paidPayoutsAdmin = await mediator.query<PaginatedPayoutOrdersResult>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_CREATOR_PAYOUTS,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
+      creatorFilterId: creatorReg.user.id,
+      payoutFilter: 'PAID',
+      page: 1,
+      pageSize: 10,
+    } satisfies ListCreatorPayoutsQuery);
+    assert.equal(paidPayoutsAdmin.totalItems, 1);
+    assert.equal(paidPayoutsAdmin.summary.unpaidCount, 0);
+    assert.equal(paidPayoutsAdmin.summary.paidCount, 1);
+    assert.equal(paidPayoutsAdmin.summary.paidAmountIdr, 95000);
 
     // 8. Buyer finishes all lessons -> Certificate automatically issued!
     const step1 = await mediator.send<CompleteLessonResult>({
@@ -1058,22 +1528,22 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
 
     const cancelled = await mediator.send<RejectPaymentOrderResult>({
       type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
-      actorId: creatorReg.user.id,
-      actorRole: creatorReg.user.role,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
       orderId: cancelCheckout.order.id,
-      verificationNote: 'Dibatalkan oleh creator uji',
+      verificationNote: 'Dibatalkan oleh admin uji',
     } satisfies RejectPaymentOrderCommand);
     assert.equal(cancelled.order.status, 'CANCELLED');
     assert.equal(cancelled.emailLog.recipientEmail, learner2.user.email);
     assert.ok(cancelled.emailLog.subject.includes('Pembayaran Dibatalkan'));
-    assert.ok(cancelled.emailLog.htmlBody.includes('Dibatalkan oleh creator uji'));
+    assert.ok(cancelled.emailLog.htmlBody.includes('Dibatalkan oleh admin uji'));
     assert.ok(cancelled.emailLog.htmlBody.includes(`/pelatihan/${course.slug}`));
     assert.equal(cancelled.order.latestEmailLogId, cancelled.emailLog.id);
 
     const latestRejectedEmail = await mediator.query<EmailLogEntity | null>({
       type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
-      actorId: creatorReg.user.id,
-      actorRole: creatorReg.user.role,
+      actorId: adminReg.user.id,
+      actorRole: USER_ROLES.ADMIN,
       orderId: cancelCheckout.order.id,
     } satisfies GetEmailLogByOrderQuery);
     assert.equal(latestRejectedEmail?.id, cancelled.emailLog.id);
@@ -1084,8 +1554,8 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
       () =>
         mediator.send({
           type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
-          actorId: creatorReg.user.id,
-          actorRole: creatorReg.user.role,
+          actorId: adminReg.user.id,
+          actorRole: USER_ROLES.ADMIN,
           orderId: cancelledOrderId,
         } satisfies RejectPaymentOrderCommand),
       /sudah dibatalkan/i
@@ -1108,7 +1578,6 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     assert.ok(expiredCheckout.order);
 
     // Force expires_at into the past to verify automatic EXPIRED sweep
-    const db = getDatabasePool();
     await db.execute(
       `UPDATE payment_orders SET expires_at = DATE_SUB(NOW(), INTERVAL 2 HOUR) WHERE id = ?`,
       [expiredCheckout.order.id]
@@ -1166,43 +1635,8 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     assert.equal(cancelledOnly.items[0].status, 'CANCELLED');
     assert.equal(cancelledOnly.items[0].id, cancelCheckout.order.id);
 
-    // 10b. Admin isolation: Admin ONLY sees & manages own courses, payment orders, bank accounts,
-    //      and learner dashboard ("Pelatihan Saya"), never another creator's data!
-    const adminReg = await mediator.send<AuthSessionResult>({
-      type: AUTH_COMMAND_TYPES.REGISTER_USER,
-      fullName: 'Admin Uji Isolasi',
-      email: `admin-iso-${stamp}@cendekia.test`,
-      password: 'password123',
-      registerAsCreator: true,
-    } satisfies RegisterUserCommand);
-    createdUserIds.push(adminReg.user.id);
-    await db.execute(`UPDATE users SET role = 'ADMIN' WHERE id = ?`, [adminReg.user.id]);
-
-    const adminBank = await mediator.send<CreatorBankAccountEntity>({
-      type: COURSE_COMMAND_TYPES.ADD_BANK_ACCOUNT,
-      actorId: adminReg.user.id,
-      actorRole: USER_ROLES.ADMIN,
-      bankName: 'Bank Mandiri',
-      accountNumber: '1330099988877',
-      accountHolderName: 'Admin Uji Isolasi',
-      isPrimary: true,
-    } satisfies AddCreatorBankAccountCommand);
-
-    const adminCourse = await mediator.send<CourseDetail>({
-      type: COURSE_COMMAND_TYPES.CREATE_COURSE,
-      actorId: adminReg.user.id,
-      actorRole: USER_ROLES.ADMIN,
-      title: `Pelatihan Milik Admin ${stamp}`,
-      subtitle: 'Pelatihan khusus milik akun admin untuk pengujian isolasi data.',
-      description: 'Materi khusus milik admin yang hanya dikelola oleh akun admin pembuatnya sendiri.',
-      levelLabel: 'Pemula',
-      pricingType: PRICING_TYPES.FREE,
-      priceIdr: 0,
-      bankAccount: null,
-      isPublished: true,
-    } satisfies CreateCourseCommand);
-
-    // Kelola Pelatihan & Materi Video: Admin sees ONLY own course, cannot mutate other creator's course
+    // 10b. Admin isolation: Admin ONLY sees & manages own courses, bank accounts, and "Pelatihan Saya",
+    //      while cross-creator access is strictly limited to manual verification (scope='others'/'all') & payouts!
     const adminManageable = await mediator.query<CourseDetail[]>({
       type: COURSE_QUERY_TYPES.LIST_MANAGEABLE,
       actorId: adminReg.user.id,
@@ -1234,50 +1668,33 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
       /tidak memiliki izin/i
     );
 
-    // Verifikasi Pembayaran Manual: Admin sees 0 of creatorReg's orders & cannot verify/reject/view email
-    const adminOrders = await mediator.query<PaginatedPaymentOrdersResult>({
+    // Verifikasi Pembayaran Manual default scope='own' stays isolated to Admin's own courses
+    const adminOrdersOwn = await mediator.query<PaginatedPaymentOrdersResult>({
       type: ENROLLMENT_QUERY_TYPES.LIST_PAYMENT_ORDERS,
       actorId: adminReg.user.id,
       actorRole: USER_ROLES.ADMIN,
+      scope: 'own',
       status: 'ALL',
       page: 1,
       pageSize: 20,
     } satisfies ListPaymentOrdersQuery);
-    assert.equal(adminOrders.totalItems, 0);
-    assert.equal(adminOrders.items.length, 0);
-    const otherCreatorOrderId = checkout.order.id;
-    await assert.rejects(
-      () =>
-        mediator.send({
-          type: ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
-          actorId: adminReg.user.id,
-          actorRole: USER_ROLES.ADMIN,
-          orderId: otherCreatorOrderId,
-        } satisfies VerifyPaymentOrderCommand),
-      /pelatihan milik Anda sendiri/i
-    );
-    await assert.rejects(
-      () =>
-        mediator.send({
-          type: ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
-          actorId: adminReg.user.id,
-          actorRole: USER_ROLES.ADMIN,
-          orderId: otherCreatorOrderId,
-        } satisfies RejectPaymentOrderCommand),
-      /pelatihan milik Anda sendiri/i
-    );
-    await assert.rejects(
-      () =>
-        mediator.query({
-          type: ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,
-          actorId: adminReg.user.id,
-          actorRole: USER_ROLES.ADMIN,
-          orderId: otherCreatorOrderId,
-        } satisfies GetEmailLogByOrderQuery),
-      /tidak berhak/i
-    );
+    assert.equal(adminOrdersOwn.totalItems, 0);
+    assert.equal(adminOrdersOwn.items.length, 0);
 
-    // Konfigurasi Rekening Tujuan Transfer: Admin sees ONLY own bank accounts & cannot delete creatorReg's bank
+    // Creator cannot view another Creator's payment orders even if passing scope='others'
+    const creatorForcedScope = await mediator.query<PaginatedPaymentOrdersResult>({
+      type: ENROLLMENT_QUERY_TYPES.LIST_PAYMENT_ORDERS,
+      actorId: creatorReg.user.id,
+      actorRole: USER_ROLES.CREATOR,
+      scope: 'others',
+      status: 'ALL',
+      page: 1,
+      pageSize: 20,
+    } satisfies ListPaymentOrdersQuery);
+    assert.equal(creatorForcedScope.scope, 'own');
+    assert.equal(creatorForcedScope.totalItems, 3);
+
+    // Konfigurasi Rekening Bank: Admin sees ONLY own bank accounts & cannot delete creatorReg's bank
     const adminBanks = await mediator.query<CreatorBankAccountEntity[]>({
       type: COURSE_QUERY_TYPES.LIST_BANK_ACCOUNTS,
       userId: adminReg.user.id,

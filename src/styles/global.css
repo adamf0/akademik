@@ -451,6 +451,19 @@ dialog.cendekia-dialog::backdrop {
   background-color: var(--surface-canvas);
 }
 
+@media (max-width: 560px) {
+  .dialog-header,
+  .dialog-body,
+  .dialog-footer {
+    padding-inline: 1rem;
+  }
+
+  .dialog-header,
+  .dialog-body {
+    padding-block: 1rem;
+  }
+}
+
 /* Right-side slide-over <dialog> drawer (top-layer transition, Modern Web Guidance) */
 dialog.cendekia-drawer {
   position: fixed;

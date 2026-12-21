@@ -105,7 +105,7 @@
     if (course.freePreviewCount > 0) {
       return `Berbayar · ${course.freePreviewCount} materi preview gratis`;
     }
-    return 'Berbayar penuh · Transfer rekening Creator';
+    return 'Berbayar penuh · Transfer bank resmi Cendekia';
   }
 </script>
 
@@ -122,7 +122,7 @@
 
       <div class="spotlight-meta-col">
         <p class="spotlight-lead" data-spotlight-reveal="slide-down">
-          Pilih pelatihan gratis penuh, coba materi pratinjau gratis lebih dulu, atau ikuti kurikulum mendalam dengan transfer langsung ke rekening resmi Creator.
+          Pilih pelatihan gratis penuh, coba materi pratinjau gratis lebih dulu, atau ikuti kurikulum mendalam dengan transfer bank resmi dan verifikasi terpusat Admin.
         </p>
 
         <div class="spotlight-controls-row" data-spotlight-reveal="fade-in">

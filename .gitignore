@@ -3,4 +3,5 @@ dist/
 .astro/
 .env
 public/uploads/
+storage/
 .DS_Store

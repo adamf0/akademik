@@ -7,6 +7,7 @@ import {
   type ClassroomStateResult,
   type GetClassroomStateQuery,
 } from '@/modules/enrollment/application/EnrollmentQueries';
+import { sanitizeLessonHtml } from '@/shared/utils/sanitizeLessonHtml';
 
 const slug = Astro.params.slug || '';
 const user = Astro.locals.user;
@@ -23,6 +24,17 @@ const state = await getMediator().query<ClassroomStateResult | null>({
 if (!state) {
   return new Response('Pelatihan tidak ditemukan', { status: 404 });
 }
+
+const sanitizedCourse = {
+  ...state.course,
+  modules: state.course.modules.map((mod) => ({
+    ...mod,
+    lessons: mod.lessons.map((lesson) => ({
+      ...lesson,
+      summary: sanitizeLessonHtml(lesson.summary),
+    })),
+  })),
+};
 ---
 
 <BaseLayout title={`Belajar: ${state.course.title}`}>
@@ -48,7 +60,7 @@ if (!state) {
     <div class="container arch-frame classroom-body-inner">
       <VideoClassroom
         client:load
-        course={state.course}
+        course={sanitizedCourse}
         isEnrolled={Boolean(state.enrollment)}
         isOwnerOrAdmin={state.isOwnerOrAdmin}
         initialCompletedIds={state.completedLessonIds}

@@ -12,6 +12,7 @@ export interface UserEntity {
   city: string | null;
   bio: string | null;
   profileCompleted: boolean;
+  creatorFeeAgreedAt: Date | null;
   createdAt: Date;
 }
 
@@ -26,7 +27,14 @@ export interface PublicUser {
   city: string | null;
   bio: string | null;
   profileCompleted: boolean;
+  creatorFeeAgreedAt: Date | null;
   createdAt: Date;
+}
+
+export interface PlatformContactInfo {
+  adminName: string;
+  adminEmail: string;
+  adminPhone: string | null;
 }
 
 export interface CreateUserInput {
@@ -40,6 +48,7 @@ export interface CreateUserInput {
   city?: string | null;
   bio: string | null;
   profileCompleted?: boolean;
+  creatorFeeAgreedAt?: Date | null;
 }
 
 export interface UpdateUserProfileInput {
@@ -55,8 +64,9 @@ export interface UpdateUserProfileInput {
 export interface IUserRepository {
   findByEmail(email: string): Promise<UserEntity | null>;
   findById(userId: number): Promise<UserEntity | null>;
+  findPrimaryAdmin(): Promise<UserEntity | null>;
   create(input: CreateUserInput): Promise<UserEntity>;
-  updateRole(userId: number, role: UserRole): Promise<UserEntity>;
+  updateRole(userId: number, role: UserRole, creatorFeeAgreed?: boolean): Promise<UserEntity>;
   updateProfile(userId: number, input: UpdateUserProfileInput): Promise<UserEntity>;
 }
 
@@ -72,6 +82,7 @@ export function toPublicUser(user: UserEntity): PublicUser {
     city: user.city,
     bio: user.bio,
     profileCompleted: user.profileCompleted,
+    creatorFeeAgreedAt: user.creatorFeeAgreedAt,
     createdAt: user.createdAt,
   };
 }

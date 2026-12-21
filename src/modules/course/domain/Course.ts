@@ -125,6 +125,7 @@ export interface UpdateLessonRepoInput {
 
 export interface ICourseRepository {
   listCreatorBankAccounts(userId: number): Promise<CreatorBankAccountEntity[]>;
+  listPlatformBankAccounts(): Promise<CreatorBankAccountEntity[]>;
   getCreatorBankAccount(userId: number): Promise<BankAccountConfig | null>;
   createCreatorBankAccount(
     userId: number,
@@ -221,7 +222,7 @@ export function normalizeCoursePricing(
   }
   if (!effectiveBankAccount) {
     throw new AppError(
-      'Konfigurasi rekening bank tujuan transfer wajib diisi (pada pengaturan rekening Creator atau khusus pada pelatihan ini) sebelum membuat kelas berbayar.',
+      'Konfigurasi rekening bank wajib diisi pada tab Rekening terlebih dahulu sebelum membuat kelas berbayar.',
       400,
       'BANK_ACCOUNT_REQUIRED'
     );

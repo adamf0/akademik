@@ -11,9 +11,11 @@ import {
 } from '@/modules/enrollment/repository/MysqlEnrollmentRepository';
 import {
   CompleteLessonHandler,
+  DisburseCreatorPayoutHandler,
   ENROLLMENT_COMMAND_TYPES,
   EnrollOrCreateOrderHandler,
   RejectPaymentOrderHandler,
+  SubmitPaymentProofHandler,
   VerifyPaymentOrderHandler,
 } from '@/modules/enrollment/application/EnrollmentCommands';
 import {
@@ -21,6 +23,8 @@ import {
   GetCertificateByCodeHandler,
   GetClassroomStateHandler,
   GetEmailLogByOrderHandler,
+  GetPaymentOrderByIdHandler,
+  ListCreatorPayoutsHandler,
   ListLearnerDashboardHandler,
   ListPaymentOrdersHandler,
 } from '@/modules/enrollment/application/EnrollmentQueries';
@@ -62,12 +66,25 @@ export function registerEnrollmentModule(
     )
   );
   mediator.registerHandler(
+    ENROLLMENT_COMMAND_TYPES.SUBMIT_PAYMENT_PROOF,
+    new SubmitPaymentProofHandler(
+      enrollmentRepository,
+      emailLogRepository,
+      userRepository,
+      mailerService
+    )
+  );
+  mediator.registerHandler(
     ENROLLMENT_COMMAND_TYPES.VERIFY_PAYMENT_ORDER,
     new VerifyPaymentOrderHandler(enrollmentRepository, emailLogRepository, mailerService)
   );
   mediator.registerHandler(
     ENROLLMENT_COMMAND_TYPES.REJECT_PAYMENT_ORDER,
     new RejectPaymentOrderHandler(enrollmentRepository, emailLogRepository, mailerService)
+  );
+  mediator.registerHandler(
+    ENROLLMENT_COMMAND_TYPES.DISBURSE_CREATOR_PAYOUT,
+    new DisburseCreatorPayoutHandler(enrollmentRepository, emailLogRepository, mailerService)
   );
   mediator.registerHandler(
     ENROLLMENT_COMMAND_TYPES.COMPLETE_LESSON,
@@ -85,6 +102,14 @@ export function registerEnrollmentModule(
   mediator.registerHandler(
     ENROLLMENT_QUERY_TYPES.LIST_PAYMENT_ORDERS,
     new ListPaymentOrdersHandler(enrollmentRepository)
+  );
+  mediator.registerHandler(
+    ENROLLMENT_QUERY_TYPES.LIST_CREATOR_PAYOUTS,
+    new ListCreatorPayoutsHandler(enrollmentRepository)
+  );
+  mediator.registerHandler(
+    ENROLLMENT_QUERY_TYPES.GET_PAYMENT_ORDER_BY_ID,
+    new GetPaymentOrderByIdHandler(enrollmentRepository)
   );
   mediator.registerHandler(
     ENROLLMENT_QUERY_TYPES.GET_EMAIL_LOG_BY_ORDER,

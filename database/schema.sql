@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
   city VARCHAR(100) NULL,
   bio TEXT NULL,
   profile_completed TINYINT(1) NOT NULL DEFAULT 0,
+  creator_fee_agreed_at TIMESTAMP NULL DEFAULT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_users_role (role)
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   order_code VARCHAR(40) NOT NULL UNIQUE,
   user_id INT NOT NULL,
   course_id INT NOT NULL,
+  base_price_idr INT UNSIGNED NOT NULL DEFAULT 0,
+  platform_fee_idr INT UNSIGNED NOT NULL DEFAULT 0,
   amount_idr INT UNSIGNED NOT NULL,
   bank_name VARCHAR(100) NOT NULL,
   bank_account_number VARCHAR(60) NOT NULL,
@@ -98,17 +101,28 @@ CREATE TABLE IF NOT EXISTS payment_orders (
   buyer_email VARCHAR(180) NOT NULL,
   status ENUM('PENDING', 'VERIFIED', 'EXPIRED', 'CANCELLED') NOT NULL DEFAULT 'PENDING',
   expires_at TIMESTAMP NULL,
+  payment_proof_url VARCHAR(500) NULL DEFAULT NULL,
+  payment_proof_note VARCHAR(300) NULL DEFAULT NULL,
+  payment_confirmed_at TIMESTAMP NULL DEFAULT NULL,
   verification_note VARCHAR(300) NULL,
   verified_by INT NULL,
   verified_at TIMESTAMP NULL,
+  payout_status ENUM('NOT_APPLICABLE', 'UNPAID', 'PAID') NOT NULL DEFAULT 'NOT_APPLICABLE',
+  payout_amount_idr INT UNSIGNED NOT NULL DEFAULT 0,
+  payout_at TIMESTAMP NULL DEFAULT NULL,
+  payout_by INT NULL DEFAULT NULL,
+  payout_note VARCHAR(300) NULL DEFAULT NULL,
+  payout_proof_url VARCHAR(500) NULL DEFAULT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_orders_course_status (course_id, status),
   INDEX idx_orders_status_expires (status, expires_at),
   INDEX idx_orders_user_course (user_id, course_id),
+  INDEX idx_orders_payout_status (status, payout_status),
   CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_orders_course FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE,
-  CONSTRAINT fk_orders_verifier FOREIGN KEY (verified_by) REFERENCES users(id) ON DELETE SET NULL
+  CONSTRAINT fk_orders_verifier FOREIGN KEY (verified_by) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_orders_payout_by FOREIGN KEY (payout_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS enrollments (

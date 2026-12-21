@@ -1,6 +1,7 @@
 ---
 import BaseLayout from '@/layouts/BaseLayout.astro';
 import Icon from '@/components/icons/Icon.astro';
+import { TERMS_LAST_UPDATED, TERMS_SECTIONS } from '@/shared/constants/termsContent';
 ---
 
 <BaseLayout title="Syarat & Ketentuan">
@@ -14,7 +15,7 @@ import Icon from '@/components/icons/Icon.astro';
       <p class="mono legal-kicker">Ketentuan Layanan</p>
       <h1>Syarat &amp; Ketentuan Cendekia</h1>
       <p class="legal-sub">
-        Aturan penggunaan platform pelatihan video mandiri Cendekia bagi peserta maupun Creator independen.
+        Aturan penggunaan platform pelatihan video mandiri Cendekia bagi peserta maupun Creator independen. Terakhir diperbarui {TERMS_LAST_UPDATED}.
       </p>
     </div>
   </section>
@@ -24,41 +25,21 @@ import Icon from '@/components/icons/Icon.astro';
       <nav class="legal-toc" aria-label="Daftar pasal ketentuan">
         <p class="mono toc-title">Daftar Isi</p>
         <ol>
-          <li><a href="#ruang-lingkup">1. Ruang Lingkup Layanan</a></li>
-          <li><a href="#akun">2. Akun Peserta &amp; Creator</a></li>
-          <li><a href="#pembayaran">3. Pembelian &amp; Verifikasi</a></li>
-          <li><a href="#sertifikat">4. Sertifikat Kelulusan</a></li>
+          {TERMS_SECTIONS.map((section) => (
+            <li><a href={`#${section.id}`}>{section.tocLabel}</a></li>
+          ))}
         </ol>
       </nav>
 
       <div class="legal-content">
-        <article id="ruang-lingkup">
-          <h2>1. Ruang Lingkup Layanan</h2>
-          <p>
-            Cendekia menyediakan platform pembelajaran mandiri berbasis video terstruktur beserta sertifikat kelulusan resmi. Cendekia tidak menyediakan layanan mentoring privat 1-on-1, forum diskusi komunitas, fitur obrolan antar pengguna, maupun blog.
-          </p>
-        </article>
-
-        <article id="akun">
-          <h2>2. Akun Peserta &amp; Creator</h2>
-          <p>
-            Pengguna wajib memberikan informasi yang benar saat mendaftar, termasuk nama lengkap yang akan dicetak pada sertifikat kelulusan. Creator bertanggung jawab penuh atas keaslian, kualitas, dan hak cipta seluruh materi video yang dipublikasikan.
-          </p>
-        </article>
-
-        <article id="pembayaran">
-          <h2>3. Pembelian Pelatihan &amp; Verifikasi Pembayaran</h2>
-          <p>
-            Pelatihan berbayar ditagihkan melalui email resmi sesuai harga dan rekening tujuan yang ditetapkan oleh pemilik kelas. Akses seluruh modul video diaktifkan setelah pemilik pelatihan memverifikasi pembayaran peserta. Pesanan yang belum dibayar akan kedaluwarsa otomatis setelah 24 jam.
-          </p>
-        </article>
-
-        <article id="sertifikat">
-          <h2>4. Sertifikat Kelulusan</h2>
-          <p>
-            Sertifikat kelulusan resmi berkode unik diterbitkan otomatis setelah peserta menyelesaikan seluruh modul video pada pelatihan terkait hingga akhir.
-          </p>
-        </article>
+        {TERMS_SECTIONS.map((section) => (
+          <article id={section.id}>
+            <h2>{section.heading}</h2>
+            {section.paragraphs.map((paragraph) => (
+              <p>{paragraph}</p>
+            ))}
+          </article>
+        ))}
 
         <div class="legal-footer-actions">
           <a href="/pelatihan" class="btn btn-primary btn-sm">
@@ -188,6 +169,10 @@ import Icon from '@/components/icons/Icon.astro';
   .legal-content p {
     color: var(--ink-secondary);
     line-height: 1.7;
+  }
+
+  .legal-content p + p {
+    margin-block-start: 0.75rem;
   }
 
   .legal-footer-actions {

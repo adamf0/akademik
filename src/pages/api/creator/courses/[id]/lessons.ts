@@ -10,6 +10,7 @@ import {
 } from '@/modules/course/application/CourseCommands';
 import type { CourseLessonEntity } from '@/modules/course/domain/Course';
 import { AppError } from '@/shared/domain/AppError';
+import { LESSON_HTML_MAX_LENGTH } from '@/shared/utils/lessonHtmlPolicy';
 import {
   handleApiError,
   jsonResponse,
@@ -19,7 +20,11 @@ import {
 const addLessonSchema = z.object({
   moduleId: z.coerce.number().int().positive(),
   title: z.string().trim().min(3, 'Judul materi minimal 3 karakter.').max(220),
-  summary: z.string().trim().max(1500).optional(),
+  summary: z
+    .string()
+    .trim()
+    .max(LESSON_HTML_MAX_LENGTH, 'Ringkasan materi terlalu panjang (maksimal 15.000 karakter HTML).')
+    .optional(),
   videoUrl: z.string().trim().min(1, 'URL atau file video materi wajib diisi.').max(500),
   durationSeconds: z.coerce
     .number()

@@ -100,7 +100,7 @@
       }
 
       if (bankAccounts.length === 0) {
-        feedbackMessage = 'Info pribadi tersimpan. Lanjutkan mengatur rekening tujuan transfer.';
+        feedbackMessage = 'Info pribadi tersimpan. Lanjutkan mengatur rekening pencairan dana Creator.';
         activeStep = 2;
         queueMicrotask(() => {
           step2HeadingEl?.focus();
@@ -143,7 +143,7 @@
         onOnboardingCompleted();
       } else {
         feedbackMessage =
-          'Rekening tujuan berhasil disimpan. Lengkapi Langkah 1 (Info Pribadi) untuk menuntaskan persiapan akun Creator.';
+          'Rekening pencairan berhasil disimpan. Lengkapi Langkah 1 (Info Pribadi) untuk menuntaskan persiapan akun Creator.';
         activeStep = 1;
         queueMicrotask(() => {
           step1HeadingEl?.focus();
@@ -163,10 +163,10 @@
     <div class="onboarding-banner-copy">
       <p class="mono onboarding-kicker">Persiapan Akun Creator Baru</p>
       <h2 id="creator-onboarding-title">
-        Lengkapi Info Pribadi & Rekening Tujuan Anda
+        Lengkapi Info Pribadi & Rekening Pencairan Anda
       </h2>
       <p>
-        Selesaikan 2 langkah singkat ini agar profil pengajar tampil profesional pada halaman pelatihan dan rekening transfer siap menerima pembayaran peserta.
+        Selesaikan 2 langkah singkat ini agar profil pengajar tampil profesional pada halaman pelatihan dan rekening pencairan siap menerima transfer hasil penjualan dari Admin.
       </p>
     </div>
     <div class="onboarding-progress-meta">
@@ -218,8 +218,8 @@
             {/if}
           </span>
           <span class="step-copy">
-            <strong>Rekening Tujuan</strong>
-            <span>Bank dan nomor rekening penerima transfer kelas</span>
+            <strong>Rekening Pencairan</strong>
+            <span>Bank penerima pencairan dana kelas dari Admin</span>
           </span>
         </button>
       </li>
@@ -351,7 +351,7 @@
             {:else if step2Complete}
               Simpan & Selesaikan Persiapan
             {:else}
-              Simpan & Lanjut ke Rekening Tujuan
+              Simpan & Lanjut ke Rekening Pencairan
               <Icon name="arrow-right" size={16} />
             {/if}
           </button>
@@ -361,10 +361,10 @@
       <form class="step-form" onsubmit={submitStep2} aria-labelledby="onboarding-step-2-heading">
         <div class="step-form-head">
           <h3 id="onboarding-step-2-heading" tabindex="-1" bind:this={step2HeadingEl}>
-            Langkah 2: Rekening Tujuan Transfer
+            Langkah 2: Rekening Pencairan Dana Creator
           </h3>
           <p>
-            Rekening utama ini otomatis tercantum pada email tagihan pembeli saat pelatihan berbayar Anda dibeli. Anda dapat menambahkan rekening tambahan kapan saja di tab Rekening.
+            Pembayaran peserta (harga kelas + biaya aplikasi 10% yang dibayar peserta) masuk ke rekening resmi Admin dan diverifikasi terpusat. Setelah diverifikasi, Admin mencairkan 100% harga kelas ke rekening utama Anda di sini.
           </p>
         </div>
 

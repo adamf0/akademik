@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '@/components/icons/Icon.svelte';
   import CreatorOnboardingSection from '@/components/svelte/CreatorOnboardingSection.svelte';
+  import LessonRichTextEditor from '@/components/svelte/LessonRichTextEditor.svelte';
   import {
     needsCreatorOnboarding,
     type PublicUser,
@@ -11,17 +12,24 @@
     DEFAULT_COURSE_THUMBNAILS,
     EMAIL_DELIVERY_STATUSES,
     INDONESIAN_BANKS,
+    MAX_PAYMENT_PROOF_BYTES,
     MAX_VIDEO_UPLOAD_BYTES,
     PAYMENT_STATUS_LABELS,
     PAYMENT_STATUSES,
+    PAYOUT_STATUS_LABELS,
+    PAYOUT_STATUSES,
+    PLATFORM_FEE_PERCENT,
     PRICING_LABELS,
     PRICING_TYPES,
+    USER_ROLES,
     VIDEO_SOURCE_TYPES,
     type PricingType,
     type VideoSourceType,
   } from '@/shared/constants/platform';
   import {
     buildPaginationPages,
+    buildWhatsAppUrl,
+    calculatePaymentBreakdown,
     combineDurationSeconds,
     formatDateTimeIndonesia,
     formatDurationSeconds,
@@ -46,10 +54,15 @@
     CreatorBankAccountEntity,
   } from '@/modules/course/domain/Course';
   import type {
+    CreatorOptionSummary,
     PaginatedPaymentOrdersResult,
+    PaginatedPayoutOrdersResult,
     PaymentOrderEntity,
     PaymentOrderFilterStatus,
+    PaymentOrderScope,
     PaymentOrderStatusCounts,
+    PayoutFilterStatus,
+    PayoutSummaryMetrics,
   } from '@/modules/enrollment/domain/Enrollment';
 
   interface Props {
@@ -57,6 +70,7 @@
     initialBankAccounts: CreatorBankAccountEntity[];
     initialCourses: CourseDetail[];
     initialOrdersPage: PaginatedPaymentOrdersResult;
+    initialPayoutsPage: PaginatedPayoutOrdersResult;
   }
 
   let {
@@ -64,12 +78,18 @@
     initialBankAccounts,
     initialCourses,
     initialOrdersPage,
+    initialPayoutsPage,
   }: Props = $props();
 
   let profile = $state<PublicUser>(initialProfile);
+  const isAdmin = $derived(profile.role === USER_ROLES.ADMIN);
   let onboardingJustCompleted = $state(false);
-  let activeTab = $state<'payments' | 'courses' | 'bank'>(
-    initialOrdersPage.counts.PENDING > 0 ? 'payments' : 'courses'
+  let activeTab = $state<'payments' | 'payouts' | 'courses' | 'bank'>(
+    initialOrdersPage.counts.PENDING > 0 ||
+      (initialProfile.role === USER_ROLES.ADMIN &&
+        initialOrdersPage.otherCreatorsPendingCount > 0)
+      ? 'payments'
+      : 'courses'
   );
 
   // Bank Accounts Config State (mendukung banyak rekening tujuan)
@@ -83,9 +103,6 @@
   let bankFeedback = $state('');
   let bankError = $state('');
 
-  const primaryBankAccount = $derived(
-    bankAccounts.find((b) => b.isPrimary) ?? bankAccounts[0] ?? null
-  );
   const showCreatorOnboarding = $derived(
     needsCreatorOnboarding(profile, bankAccounts.length)
   );
@@ -107,13 +124,81 @@
   let cPricingType = $state<PricingType>(PRICING_TYPES.PAID);
   let cPriceIdr = $state<number>(99000);
   let cPriceDisplay = $state<string>(formatRupiahInput(99000));
-  let cUseCustomBank = $state(false);
-  let cCustomBankName = $state<string>('');
-  let cCustomAccountNumber = $state('');
-  let cCustomAccountHolder = $state('');
+  let cTouched = $state({
+    title: false,
+    subtitle: false,
+    description: false,
+    priceIdr: false,
+  });
+  let cSubmitAttempted = $state(false);
+  let cServerFieldErrors = $state<Partial<Record<'title' | 'subtitle' | 'description' | 'priceIdr', string>>>({});
   let savingCourse = $state(false);
   let courseFeedback = $state('');
   let courseError = $state('');
+  const coursePriceBreakdown = $derived(
+    calculatePaymentBreakdown(cPricingType === PRICING_TYPES.FREE ? 0 : cPriceIdr)
+  );
+
+  const COURSE_FIELD_RULES = {
+    titleMin: 5,
+    titleMax: 200,
+    subtitleMin: 10,
+    subtitleMax: 320,
+    descriptionMin: 20,
+    descriptionMax: 5000,
+    minPaidPrice: 10000,
+  } as const;
+
+  const cTitleLen = $derived(cTitle.trim().length);
+  const cSubtitleLen = $derived(cSubtitle.trim().length);
+  const cDescriptionLen = $derived(cDescription.trim().length);
+
+  const courseRawFieldErrors = $derived.by(() => {
+    const errors: Partial<Record<'title' | 'subtitle' | 'description' | 'priceIdr', string>> = {};
+    if (cTitleLen === 0) {
+      errors.title = `Judul pelatihan wajib diisi (minimal ${COURSE_FIELD_RULES.titleMin} karakter).`;
+    } else if (cTitleLen < COURSE_FIELD_RULES.titleMin) {
+      errors.title = `Judul pelatihan minimal ${COURSE_FIELD_RULES.titleMin} karakter (kurang ${COURSE_FIELD_RULES.titleMin - cTitleLen} karakter lagi).`;
+    } else if (cTitleLen > COURSE_FIELD_RULES.titleMax) {
+      errors.title = `Judul pelatihan maksimal ${COURSE_FIELD_RULES.titleMax} karakter.`;
+    }
+
+    if (cSubtitleLen === 0) {
+      errors.subtitle = `Ringkasan singkat wajib diisi (minimal ${COURSE_FIELD_RULES.subtitleMin} karakter).`;
+    } else if (cSubtitleLen < COURSE_FIELD_RULES.subtitleMin) {
+      errors.subtitle = `Ringkasan singkat minimal ${COURSE_FIELD_RULES.subtitleMin} karakter (kurang ${COURSE_FIELD_RULES.subtitleMin - cSubtitleLen} karakter lagi).`;
+    } else if (cSubtitleLen > COURSE_FIELD_RULES.subtitleMax) {
+      errors.subtitle = `Ringkasan singkat maksimal ${COURSE_FIELD_RULES.subtitleMax} karakter.`;
+    }
+
+    if (cDescriptionLen === 0) {
+      errors.description = `Deskripsi lengkap pelatihan wajib diisi (minimal ${COURSE_FIELD_RULES.descriptionMin} karakter).`;
+    } else if (cDescriptionLen < COURSE_FIELD_RULES.descriptionMin) {
+      errors.description = `Deskripsi lengkap pelatihan minimal ${COURSE_FIELD_RULES.descriptionMin} karakter (kurang ${COURSE_FIELD_RULES.descriptionMin - cDescriptionLen} karakter lagi).`;
+    } else if (cDescriptionLen > COURSE_FIELD_RULES.descriptionMax) {
+      errors.description = `Deskripsi lengkap pelatihan maksimal ${COURSE_FIELD_RULES.descriptionMax.toLocaleString('id-ID')} karakter.`;
+    }
+
+    if (cPricingType === PRICING_TYPES.PAID && cPriceIdr < COURSE_FIELD_RULES.minPaidPrice) {
+      errors.priceIdr = `Harga pelatihan berbayar minimal ${formatRupiah(COURSE_FIELD_RULES.minPaidPrice)}.`;
+    }
+    return errors;
+  });
+
+  const courseVisibleErrors = $derived({
+    title:
+      cServerFieldErrors.title ??
+      (cTouched.title || cSubmitAttempted ? courseRawFieldErrors.title : undefined),
+    subtitle:
+      cServerFieldErrors.subtitle ??
+      (cTouched.subtitle || cSubmitAttempted ? courseRawFieldErrors.subtitle : undefined),
+    description:
+      cServerFieldErrors.description ??
+      (cTouched.description || cSubmitAttempted ? courseRawFieldErrors.description : undefined),
+    priceIdr:
+      cServerFieldErrors.priceIdr ??
+      (cTouched.priceIdr || cSubmitAttempted ? courseRawFieldErrors.priceIdr : undefined),
+  });
 
   // Module & Lesson Form Fields
   let newModuleTitle = $state('');
@@ -183,18 +268,77 @@
       !parseYouTubeVideoId(otherVideoUrlInput)
   );
 
-  // Payments, Filter Tabs, Pagination & Email Preview State
+  // Payments, Scope, Filter Tabs, Pagination & Email Preview State
   let orders = $state<PaymentOrderEntity[]>(initialOrdersPage.items);
   let paymentFilter = $state<PaymentOrderFilterStatus>(initialOrdersPage.statusFilter);
+  let paymentScope = $state<PaymentOrderScope>(initialOrdersPage.scope);
+  let paymentCreatorFilterId = $state<number | null>(initialOrdersPage.creatorFilterId);
   let paymentPage = $state<number>(initialOrdersPage.page);
   let paymentPageSize = $state<number>(initialOrdersPage.pageSize);
   let paymentTotalItems = $state<number>(initialOrdersPage.totalItems);
   let paymentTotalPages = $state<number>(initialOrdersPage.totalPages);
   let paymentCounts = $state<PaymentOrderStatusCounts>(initialOrdersPage.counts);
+  let ownPendingCount = $state<number>(
+    initialOrdersPage.scope === 'own' ? initialOrdersPage.counts.PENDING : 0
+  );
+  let otherCreatorsPendingCount = $state<number>(initialOrdersPage.otherCreatorsPendingCount);
+  let otherCreatorsTotalCount = $state<number>(initialOrdersPage.otherCreatorsTotalCount);
+  let paymentAvailableCreators = $state<CreatorOptionSummary[]>(
+    initialOrdersPage.availableCreators
+  );
   let loadingPayments = $state(false);
   let processingOrderId = $state<number | null>(null);
   let paymentFeedback = $state('');
   let paymentError = $state('');
+
+  // Creator Payouts State (Tab Pencairan Creator / Dana)
+  let payoutOrders = $state<PaymentOrderEntity[]>(initialPayoutsPage.items);
+  let payoutFilter = $state<PayoutFilterStatus>(initialPayoutsPage.payoutFilter);
+  let payoutCreatorFilterId = $state<number | null>(initialPayoutsPage.creatorFilterId);
+  let payoutPage = $state<number>(initialPayoutsPage.page);
+  let payoutPageSize = $state<number>(initialPayoutsPage.pageSize);
+  let payoutTotalItems = $state<number>(initialPayoutsPage.totalItems);
+  let payoutTotalPages = $state<number>(initialPayoutsPage.totalPages);
+  let payoutSummary = $state<PayoutSummaryMetrics>(initialPayoutsPage.summary);
+  let payoutAvailableCreators = $state<CreatorOptionSummary[]>(
+    initialPayoutsPage.availableCreators
+  );
+  let loadingPayouts = $state(false);
+  let payoutFeedback = $state('');
+  let payoutError = $state('');
+
+  const payoutFilterTabs: Array<{ value: PayoutFilterStatus; label: string }> = [
+    { value: 'UNPAID', label: 'Belum Dicairkan' },
+    { value: 'PAID', label: 'Sudah Dicairkan' },
+    { value: 'ALL', label: 'Semua' },
+  ];
+
+  const payoutPaginationNumbers = $derived(
+    buildPaginationPages(payoutPage, payoutTotalPages)
+  );
+  const payoutRangeStart = $derived(
+    payoutTotalItems === 0 ? 0 : (payoutPage - 1) * payoutPageSize + 1
+  );
+  const payoutRangeEnd = $derived(
+    Math.min(payoutPage * payoutPageSize, payoutTotalItems)
+  );
+
+  // Proof Viewer & Disbursement Dialog State
+  let proofDialogEl: HTMLDialogElement | null = null;
+  let proofModalTitle = $state('');
+  let proofModalSubtitle = $state('');
+  let proofModalNote = $state('');
+  let proofModalUrl = $state('');
+  let proofModalIsPdf = $state(false);
+
+  let payoutDialogEl: HTMLDialogElement | null = null;
+  let activePayoutOrder = $state<PaymentOrderEntity | null>(null);
+  let disburseNote = $state('');
+  let disburseProofFile = $state<File | null>(null);
+  let disburseFileInputEl = $state<HTMLInputElement | null>(null);
+  let submittingPayout = $state(false);
+  let disburseError = $state('');
+  let copiedAccountKey = $state('');
 
   const paymentFilterTabs: Array<{ value: PaymentOrderFilterStatus; label: string }> = [
     { value: 'ALL', label: 'Semua' },
@@ -409,7 +553,15 @@
     courses.find((c) => c.id === selectedCourseId) ?? courses[0] ?? null
   );
 
-  const pendingOrdersCount = $derived(paymentCounts.PENDING);
+  const pendingOrdersCount = $derived(
+    !isAdmin
+      ? paymentCounts.PENDING
+      : paymentScope === 'own'
+        ? paymentCounts.PENDING + otherCreatorsPendingCount
+        : paymentScope === 'all' && paymentCreatorFilterId === null
+          ? paymentCounts.PENDING
+          : ownPendingCount + otherCreatorsPendingCount
+  );
 
   $effect(() => {
     if (selectedCourse && selectedCourse.modules.length > 0) {
@@ -590,7 +742,9 @@
 
   async function fetchPayments(
     nextFilter: PaymentOrderFilterStatus = paymentFilter,
-    nextPage: number = paymentPage
+    nextPage: number = paymentPage,
+    nextScope: PaymentOrderScope = paymentScope,
+    nextCreatorFilterId: number | null = paymentCreatorFilterId
   ) {
     loadingPayments = true;
     paymentError = '';
@@ -600,6 +754,12 @@
         page: String(nextPage),
         pageSize: String(paymentPageSize),
       });
+      if (isAdmin) {
+        params.set('scope', nextScope);
+        if (nextScope !== 'own' && nextCreatorFilterId) {
+          params.set('creatorId', String(nextCreatorFilterId));
+        }
+      }
       const res = await fetch(`/api/creator/payments?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) {
@@ -608,11 +768,19 @@
       const pageData: PaginatedPaymentOrdersResult = data.pagination;
       orders = pageData.items;
       paymentFilter = pageData.statusFilter;
+      paymentScope = pageData.scope;
+      paymentCreatorFilterId = pageData.creatorFilterId;
       paymentPage = pageData.page;
       paymentPageSize = pageData.pageSize;
       paymentTotalItems = pageData.totalItems;
       paymentTotalPages = pageData.totalPages;
       paymentCounts = pageData.counts;
+      if (pageData.scope === 'own') {
+        ownPendingCount = pageData.counts.PENDING;
+      }
+      otherCreatorsPendingCount = pageData.otherCreatorsPendingCount;
+      otherCreatorsTotalCount = pageData.otherCreatorsTotalCount;
+      paymentAvailableCreators = pageData.availableCreators;
     } catch (err) {
       paymentError = err instanceof Error ? err.message : 'Gagal memuat daftar pembayaran.';
     } finally {
@@ -621,23 +789,205 @@
   }
 
   async function refreshPayments() {
-    await fetchPayments(paymentFilter, paymentPage);
+    await fetchPayments(paymentFilter, paymentPage, paymentScope, paymentCreatorFilterId);
+  }
+
+  function selectPaymentScope(nextScope: PaymentOrderScope) {
+    paymentFeedback = '';
+    const nextCreator = nextScope === 'own' ? null : paymentCreatorFilterId;
+    fetchPayments('ALL', 1, nextScope, nextCreator);
+  }
+
+  function handlePaymentScopeSelect(event: Event) {
+    const raw = (event.currentTarget as HTMLSelectElement).value as PaymentOrderScope;
+    selectPaymentScope(raw);
+  }
+
+  function selectPaymentCreatorFilter(event: Event) {
+    const raw = (event.currentTarget as HTMLSelectElement).value;
+    const parsed = raw ? Number.parseInt(raw, 10) : null;
+    const nextCreatorId = parsed && Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    paymentFeedback = '';
+    fetchPayments(paymentFilter, 1, paymentScope, nextCreatorId);
   }
 
   function selectPaymentFilter(status: PaymentOrderFilterStatus) {
     paymentFeedback = '';
-    fetchPayments(status, 1);
+    fetchPayments(status, 1, paymentScope, paymentCreatorFilterId);
+  }
+
+  function handlePaymentFilterSelect(event: Event) {
+    const raw = (event.currentTarget as HTMLSelectElement).value as PaymentOrderFilterStatus;
+    selectPaymentFilter(raw);
   }
 
   function goToPaymentPage(targetPage: number) {
     if (targetPage < 1 || targetPage > paymentTotalPages || targetPage === paymentPage) {
       return;
     }
-    fetchPayments(paymentFilter, targetPage);
+    fetchPayments(paymentFilter, targetPage, paymentScope, paymentCreatorFilterId);
   }
 
   function paymentFilterLabel(status: PaymentOrderFilterStatus): string {
     return paymentFilterTabs.find((tab) => tab.value === status)?.label ?? 'Semua';
+  }
+
+  async function fetchPayouts(
+    nextFilter: PayoutFilterStatus = payoutFilter,
+    nextPage: number = payoutPage,
+    nextCreatorFilterId: number | null = payoutCreatorFilterId
+  ) {
+    loadingPayouts = true;
+    payoutError = '';
+    try {
+      const params = new URLSearchParams({
+        payoutStatus: nextFilter,
+        page: String(nextPage),
+        pageSize: String(payoutPageSize),
+      });
+      if (isAdmin && nextCreatorFilterId) {
+        params.set('creatorId', String(nextCreatorFilterId));
+      }
+      const res = await fetch(`/api/creator/payouts?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memuat data pencairan dana.');
+      }
+      const pageData: PaginatedPayoutOrdersResult = data.pagination;
+      payoutOrders = pageData.items;
+      payoutFilter = pageData.payoutFilter;
+      payoutCreatorFilterId = pageData.creatorFilterId;
+      payoutPage = pageData.page;
+      payoutPageSize = pageData.pageSize;
+      payoutTotalItems = pageData.totalItems;
+      payoutTotalPages = pageData.totalPages;
+      payoutSummary = pageData.summary;
+      payoutAvailableCreators = pageData.availableCreators;
+    } catch (err) {
+      payoutError = err instanceof Error ? err.message : 'Gagal memuat data pencairan dana.';
+    } finally {
+      loadingPayouts = false;
+    }
+  }
+
+  async function refreshPayouts() {
+    await fetchPayouts(payoutFilter, payoutPage, payoutCreatorFilterId);
+  }
+
+  function selectPayoutFilter(status: PayoutFilterStatus) {
+    payoutFeedback = '';
+    fetchPayouts(status, 1, payoutCreatorFilterId);
+  }
+
+  function handlePayoutFilterSelect(event: Event) {
+    const raw = (event.currentTarget as HTMLSelectElement).value as PayoutFilterStatus;
+    selectPayoutFilter(raw);
+  }
+
+  function selectPayoutCreatorFilter(event: Event) {
+    const raw = (event.currentTarget as HTMLSelectElement).value;
+    const parsed = raw ? Number.parseInt(raw, 10) : null;
+    const nextCreatorId = parsed && Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    payoutFeedback = '';
+    fetchPayouts(payoutFilter, 1, nextCreatorId);
+  }
+
+  function goToPayoutPage(targetPage: number) {
+    if (targetPage < 1 || targetPage > payoutTotalPages || targetPage === payoutPage) {
+      return;
+    }
+    fetchPayouts(payoutFilter, targetPage, payoutCreatorFilterId);
+  }
+
+  function openProofViewer(params: {
+    title: string;
+    subtitle: string;
+    note?: string | null;
+    apiUrl: string;
+    storedPath: string;
+  }) {
+    proofModalTitle = params.title;
+    proofModalSubtitle = params.subtitle;
+    proofModalNote = params.note || '';
+    proofModalIsPdf = params.storedPath.toLowerCase().endsWith('.pdf');
+    proofModalUrl = `${params.apiUrl}?t=${Date.now()}`;
+    proofDialogEl?.showModal();
+  }
+
+  function openDisburseDialog(order: PaymentOrderEntity) {
+    activePayoutOrder = order;
+    disburseNote = '';
+    disburseProofFile = null;
+    disburseError = '';
+    if (disburseFileInputEl) {
+      disburseFileInputEl.value = '';
+    }
+    payoutDialogEl?.showModal();
+  }
+
+  function handleDisburseProofChange(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0] ?? null;
+    disburseError = '';
+    if (file && file.size > MAX_PAYMENT_PROOF_BYTES) {
+      disburseError = `Ukuran file bukti pencairan melebihi batas maksimal ${formatFileSize(MAX_PAYMENT_PROOF_BYTES)}.`;
+      disburseProofFile = null;
+      input.value = '';
+      return;
+    }
+    disburseProofFile = file;
+  }
+
+  async function submitDisbursePayout(event: SubmitEvent) {
+    event.preventDefault();
+    if (!activePayoutOrder) return;
+    submittingPayout = true;
+    disburseError = '';
+    payoutError = '';
+    payoutFeedback = '';
+    try {
+      const formData = new FormData();
+      if (disburseNote.trim()) {
+        formData.append('payoutNote', disburseNote.trim());
+      }
+      if (disburseProofFile) {
+        formData.append('proof', disburseProofFile);
+      }
+
+      const res = await fetch(`/api/orders/${activePayoutOrder.id}/payout`, {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal mencatat pencairan dana.');
+      }
+
+      const notice = `Pencairan dana sebesar ${formatRupiah(data.order.payoutAmountIdr)} untuk ${data.order.creatorName} (${data.order.orderCode}) berhasil dicatat.${describeEmailNotice(data.emailLog, data.order.creatorEmail)}`;
+      payoutFeedback = notice;
+      if (activeTab === 'payments') {
+        paymentFeedback = notice;
+      }
+      payoutDialogEl?.close();
+      activePayoutOrder = null;
+      await Promise.all([refreshPayouts(), refreshPayments()]);
+    } catch (err) {
+      disburseError = err instanceof Error ? err.message : 'Gagal mencatat pencairan dana.';
+    } finally {
+      submittingPayout = false;
+    }
+  }
+
+  async function copyAccountNumber(accountNo: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(accountNo);
+      copiedAccountKey = key;
+      setTimeout(() => {
+        if (copiedAccountKey === key) copiedAccountKey = '';
+      }, 2200);
+    } catch {
+      copiedAccountKey = '';
+    }
   }
 
   function resetBankForm() {
@@ -691,8 +1041,12 @@
       }
       bankAccounts = data.bankAccounts;
       bankFeedback = isEditing
-        ? 'Rekening tujuan transfer berhasil diperbarui.'
-        : 'Rekening tujuan transfer baru berhasil ditambahkan.';
+        ? isAdmin
+          ? 'Rekening tujuan transfer resmi berhasil diperbarui.'
+          : 'Rekening pencairan dana berhasil diperbarui.'
+        : isAdmin
+          ? 'Rekening tujuan transfer resmi baru berhasil ditambahkan.'
+          : 'Rekening pencairan dana baru berhasil ditambahkan.';
       resetBankForm();
       await refreshCourses();
     } catch (err) {
@@ -779,10 +1133,9 @@
     cPricingType = PRICING_TYPES.PAID;
     cPriceIdr = 99000;
     cPriceDisplay = formatRupiahInput(99000);
-    cUseCustomBank = false;
-    cCustomBankName = '';
-    cCustomAccountNumber = '';
-    cCustomAccountHolder = '';
+    cTouched = { title: false, subtitle: false, description: false, priceIdr: false };
+    cSubmitAttempted = false;
+    cServerFieldErrors = {};
   }
 
   function openNewCourseForm() {
@@ -812,10 +1165,9 @@
     cPricingType = course.pricingType;
     cPriceIdr = course.priceIdr > 0 ? course.priceIdr : 99000;
     cPriceDisplay = formatRupiahInput(cPriceIdr);
-    cUseCustomBank = Boolean(course.courseBankAccount);
-    cCustomBankName = course.courseBankAccount?.bankName || '';
-    cCustomAccountNumber = course.courseBankAccount?.accountNumber || '';
-    cCustomAccountHolder = course.courseBankAccount?.accountHolderName || '';
+    cTouched = { title: false, subtitle: false, description: false, priceIdr: false };
+    cSubmitAttempted = false;
+    cServerFieldErrors = {};
     courseError = '';
     courseFeedback = '';
     showCourseForm = true;
@@ -864,13 +1216,51 @@
     const formatted = formatRupiahInput(numeric);
     cPriceDisplay = formatted;
     input.value = formatted;
+    if (cServerFieldErrors.priceIdr) {
+      cServerFieldErrors = { ...cServerFieldErrors, priceIdr: undefined };
+    }
+  }
+
+  function focusFirstInvalidCourseField(
+    errors: Partial<Record<'title' | 'subtitle' | 'description' | 'priceIdr', string>>
+  ) {
+    const order: Array<{ key: 'title' | 'subtitle' | 'description' | 'priceIdr'; id: string }> = [
+      { key: 'title', id: 'c-title' },
+      { key: 'subtitle', id: 'c-subtitle' },
+      { key: 'description', id: 'c-desc' },
+      { key: 'priceIdr', id: 'c-price' },
+    ];
+    for (const item of order) {
+      if (errors[item.key]) {
+        const el = document.getElementById(item.id);
+        el?.focus();
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+    }
   }
 
   async function saveCourse(event: SubmitEvent) {
     event.preventDefault();
-    savingCourse = true;
+    cSubmitAttempted = true;
+    cServerFieldErrors = {};
     courseFeedback = '';
     courseError = '';
+
+    const localErrors = courseRawFieldErrors;
+    if (Object.keys(localErrors).length > 0) {
+      const firstMessage =
+        localErrors.title ||
+        localErrors.subtitle ||
+        localErrors.description ||
+        localErrors.priceIdr ||
+        'Periksa kembali kolom yang ditandai merah sebelum menyimpan.';
+      courseError = firstMessage;
+      queueMicrotask(() => focusFirstInvalidCourseField(localErrors));
+      return;
+    }
+
+    savingCourse = true;
     const isEditing = editingCourseId !== null;
     try {
       const payload = {
@@ -881,14 +1271,7 @@
         thumbnailUrl: cThumbnail,
         pricingType: cPricingType,
         priceIdr: cPricingType === PRICING_TYPES.FREE ? 0 : Number(cPriceIdr),
-        bankAccount:
-          cUseCustomBank && cPricingType !== PRICING_TYPES.FREE
-            ? {
-                bankName: cCustomBankName,
-                accountNumber: cCustomAccountNumber,
-                accountHolderName: cCustomAccountHolder,
-              }
-            : null,
+        bankAccount: null,
         isPublished: true,
       };
 
@@ -902,6 +1285,25 @@
       });
       const data = await res.json();
       if (!res.ok) {
+        if (Array.isArray(data.issues)) {
+          const mapped: Partial<
+            Record<'title' | 'subtitle' | 'description' | 'priceIdr', string>
+          > = {};
+          for (const issue of data.issues as Array<{ path?: string; message?: string }>) {
+            if (
+              issue.path === 'title' ||
+              issue.path === 'subtitle' ||
+              issue.path === 'description' ||
+              issue.path === 'priceIdr'
+            ) {
+              mapped[issue.path] = issue.message;
+            }
+          }
+          cServerFieldErrors = mapped;
+          if (Object.keys(mapped).length > 0) {
+            queueMicrotask(() => focusFirstInvalidCourseField(mapped));
+          }
+        }
         throw new Error(
           data.error ||
             (isEditing ? 'Gagal memperbarui pelatihan.' : 'Gagal membuat pelatihan.')
@@ -1566,8 +1968,12 @@
       if (!res.ok) {
         throw new Error(data.error || 'Gagal memverifikasi pembayaran.');
       }
-      paymentFeedback = `Pesanan ${data.order.orderCode} terverifikasi. Akses belajar pembeli langsung aktif.${describeEmailNotice(data.emailLog, data.order.buyerEmail)}`;
-      await refreshPayments();
+      const payoutNoteText =
+        data.order.payoutStatus === PAYOUT_STATUSES.UNPAID
+          ? ` Hak Creator sebesar ${formatRupiah(data.order.payoutAmountIdr)} otomatis tercatat pada tab Pencairan Creator.`
+          : '';
+      paymentFeedback = `Pesanan ${data.order.orderCode} terverifikasi. Akses belajar pembeli langsung aktif.${payoutNoteText}${describeEmailNotice(data.emailLog, data.order.buyerEmail)}`;
+      await Promise.all([refreshPayments(), refreshPayouts()]);
     } catch (err) {
       paymentError = err instanceof Error ? err.message : 'Verifikasi gagal.';
     } finally {
@@ -1793,18 +2199,22 @@
     />
   {:else if onboardingJustCompleted}
     <div class="alert alert-success" role="status" aria-live="polite">
-      <strong>Persiapan akun Creator selesai.</strong> Info pribadi dan rekening tujuan transfer Anda sudah aktif. Anda kini siap membuat dan memublikasikan pelatihan video.
+      <strong>Persiapan akun Creator selesai.</strong> Info pribadi dan rekening pencairan dana Anda sudah aktif. Anda kini siap membuat dan memublikasikan pelatihan video.
     </div>
   {:else if bankAccounts.length === 0}
     <div class="alert alert-info bank-warning">
-      <strong>Konfigurasi rekening bank belum diisi.</strong> Tambahkan minimal satu rekening bank tujuan transfer terlebih dahulu agar Anda dapat memublikasikan pelatihan berbayar.
+      {#if isAdmin}
+        <strong>Konfigurasi rekening tujuan transfer resmi belum diisi.</strong> Tambahkan minimal satu rekening bank agar peserta dapat melakukan pembayaran pelatihan berbayar.
+      {:else}
+        <strong>Rekening pencairan dana belum diisi.</strong> Tambahkan minimal satu rekening bank agar Admin dapat mencairkan hasil penjualan pelatihan berbayar Anda.
+      {/if}
       <button type="button" class="btn btn-primary btn-sm" onclick={() => (activeTab = 'bank')}>
         Tambah Rekening Sekarang
       </button>
     </div>
   {/if}
 
-  <div class="studio-tabs" role="tablist" aria-label="Menu Studio Creator">
+  <div class="studio-tabs" role="tablist" aria-label={isAdmin ? 'Menu Studio Admin' : 'Menu Studio Creator'}>
     <button
       type="button"
       role="tab"
@@ -1814,9 +2224,24 @@
       onclick={() => (activeTab = 'payments')}
     >
       <Icon name="verify-check" size={18} />
-      <span>Verifikasi Pembayaran</span>
+      <span>{isAdmin ? 'Verifikasi Pembayaran' : 'Pesanan Masuk'}</span>
       {#if pendingOrdersCount > 0}
         <span class="tab-counter mono">{pendingOrdersCount}</span>
+      {/if}
+    </button>
+
+    <button
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'payouts'}
+      class="studio-tab"
+      class:studio-tab--active={activeTab === 'payouts'}
+      onclick={() => (activeTab = 'payouts')}
+    >
+      <Icon name="invoice-mail" size={18} />
+      <span>{isAdmin ? 'Pencairan Creator' : 'Pencairan Dana'}</span>
+      {#if payoutSummary.unpaidCount > 0}
+        <span class="tab-counter mono">{payoutSummary.unpaidCount}</span>
       {/if}
     </button>
 
@@ -1829,7 +2254,8 @@
       onclick={() => (activeTab = 'courses')}
     >
       <Icon name="creator-studio" size={18} />
-      <span>Kelola Pelatihan & Video ({courses.length})</span>
+      <span>Pelatihan &amp; Video</span>
+      <span class="tab-muted-count mono">{courses.length}</span>
     </button>
 
     <button
@@ -1841,18 +2267,23 @@
       onclick={() => (activeTab = 'bank')}
     >
       <Icon name="bank-ledger" size={18} />
-      <span>Rekening Tujuan Transfer ({bankAccounts.length})</span>
+      <span>{isAdmin ? 'Rekening Transfer' : 'Rekening Pencairan'}</span>
+      <span class="tab-muted-count mono">{bankAccounts.length}</span>
     </button>
   </div>
 
   <!-- TAB 1: VERIFIKASI PEMBAYARAN MANUAL -->
   {#if activeTab === 'payments'}
-    <div class="studio-panel" role="tabpanel" aria-label="Verifikasi Pembayaran Manual">
+    <div class="studio-panel" role="tabpanel" aria-label={isAdmin ? 'Verifikasi Pembayaran Manual' : 'Daftar Pesanan Masuk'}>
       <div class="panel-head">
         <div>
-          <h2>Halaman Verifikasi Pembayaran Manual</h2>
+          <h2>{isAdmin ? 'Verifikasi Pembayaran Manual' : 'Daftar Pesanan & Status Verifikasi'}</h2>
           <p>
-            Periksa mutasi transfer pada rekening Anda, lalu klik Verifikasi Sudah Bayar agar pembeli langsung dapat memulai pembelajaran.
+            {#if isAdmin}
+              Seluruh transfer peserta masuk ke rekening resmi Admin. Periksa bukti transfer dan mutasi rekening, lalu klik Verifikasi Sudah Bayar.
+            {:else}
+              Pembayaran peserta (harga pelatihan + biaya aplikasi {PLATFORM_FEE_PERCENT}%) masuk ke rekening resmi Admin. Setelah diverifikasi, hak 100% harga pelatihan Anda tercatat pada menu Pencairan Dana.
+            {/if}
           </p>
         </div>
         <button
@@ -1865,21 +2296,75 @@
         </button>
       </div>
 
-      <div class="payment-filter-tabs" role="tablist" aria-label="Filter status pembayaran">
-        {#each paymentFilterTabs as tab}
-          {@const active = paymentFilter === tab.value}
+      <div class="filter-bar" role="region" aria-label="Filter daftar pembayaran">
+        <div class="filter-controls">
+          {#if isAdmin}
+            <div class="filter-field">
+              <label for="payment-scope-filter" class="filter-label">Cakupan</label>
+              <select
+                id="payment-scope-filter"
+                class="select filter-select"
+                value={paymentScope}
+                disabled={loadingPayments}
+                onchange={handlePaymentScopeSelect}
+              >
+                <option value="own">Produk Saya</option>
+                <option value="others">
+                  Produk Creator Lain{otherCreatorsPendingCount > 0
+                    ? ` (${otherCreatorsPendingCount} menunggu)`
+                    : otherCreatorsTotalCount > 0
+                      ? ` (${otherCreatorsTotalCount})`
+                      : ''}
+                </option>
+                <option value="all">Semua Produk</option>
+              </select>
+            </div>
+
+            {#if paymentScope !== 'own' && paymentAvailableCreators.length > 0}
+              <div class="filter-field">
+                <label for="payment-creator-filter" class="filter-label">Creator</label>
+                <select
+                  id="payment-creator-filter"
+                  class="select filter-select"
+                  value={paymentCreatorFilterId ?? ''}
+                  disabled={loadingPayments}
+                  onchange={selectPaymentCreatorFilter}
+                >
+                  <option value="">Semua Creator</option>
+                  {#each paymentAvailableCreators as creator (creator.id)}
+                    <option value={creator.id}>{creator.fullName}</option>
+                  {/each}
+                </select>
+              </div>
+            {/if}
+          {/if}
+
+          <div class="filter-field">
+            <label for="payment-status-filter" class="filter-label">Status</label>
+            <select
+              id="payment-status-filter"
+              class="select filter-select"
+              value={paymentFilter}
+              disabled={loadingPayments}
+              onchange={handlePaymentFilterSelect}
+            >
+              {#each paymentFilterTabs as tab}
+                <option value={tab.value}>{tab.label} ({paymentCounts[tab.value]})</option>
+              {/each}
+            </select>
+          </div>
+        </div>
+
+        {#if isAdmin && paymentScope === 'own' && otherCreatorsPendingCount > 0}
           <button
             type="button"
-            role="tab"
-            aria-selected={active}
-            class="payment-filter-tab"
+            class="btn btn-accent btn-sm filter-quick-action"
             disabled={loadingPayments}
-            onclick={() => selectPaymentFilter(tab.value)}
+            onclick={() => selectPaymentScope('others')}
           >
-            <span>{tab.label}</span>
-            <span class="filter-count mono">{paymentCounts[tab.value]}</span>
+            Lihat {otherCreatorsPendingCount} menunggu di Creator lain
           </button>
-        {/each}
+        {/if}
       </div>
 
       {#if paymentFeedback}
@@ -1897,17 +2382,38 @@
         <div class="empty-panel">
           <Icon name="invoice-mail" size={28} />
           {#if paymentFilter === 'ALL'}
-            <h3>Belum ada pesanan pembayaran masuk</h3>
-            <p>Pesanan dari peserta yang membeli pelatihan berbayar Anda akan muncul di sini beserta pratinjau email tagihannya.</p>
+            <h3>
+              {#if isAdmin && paymentScope === 'others'}
+                Belum ada pesanan pada produk Creator lain
+              {:else}
+                Belum ada pesanan pada cakupan ini
+              {/if}
+            </h3>
+            <p>
+              {#if isAdmin && paymentScope === 'own' && otherCreatorsTotalCount > 0}
+                Pesanan pada produk Anda sendiri masih kosong, namun ada {otherCreatorsTotalCount} pesanan milik Creator lain yang masuk ke rekening Admin.
+              {:else}
+                Pesanan dari peserta yang membeli pelatihan berbayar akan muncul di sini beserta rincian biaya aplikasi dan bukti transfernya.
+              {/if}
+            </p>
+            {#if isAdmin && paymentScope === 'own' && otherCreatorsTotalCount > 0}
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                onclick={() => selectPaymentScope('others')}
+              >
+                Buka Pesanan Produk Creator Lain ({otherCreatorsTotalCount})
+              </button>
+            {/if}
           {:else}
             <h3>Belum ada pesanan dengan status {paymentFilterLabel(paymentFilter)}</h3>
-            <p>Tidak ditemukan transaksi pada kategori filter ini. Anda dapat memilih tab lain atau melihat seluruh pesanan.</p>
+            <p>Tidak ditemukan transaksi pada filter status ini.</p>
             <button
               type="button"
               class="btn btn-secondary btn-sm"
               onclick={() => selectPaymentFilter('ALL')}
             >
-              Tampilkan Semua Pesanan ({paymentCounts.ALL})
+              Tampilkan Semua Status ({paymentCounts.ALL})
             </button>
           {/if}
         </div>
@@ -1923,8 +2429,8 @@
                 <th>Pembeli</th>
                 <th>Pelatihan</th>
                 <th>Nominal & Rekening Tujuan</th>
-                <th>Status</th>
-                <th>Aksi Verifikasi</th>
+                <th>Status & Bukti</th>
+                <th>{isAdmin ? 'Aksi Verifikasi' : 'Detail'}</th>
               </tr>
             </thead>
             <tbody>
@@ -1943,10 +2449,20 @@
                   </td>
                   <td data-label="Pelatihan">
                     <strong>{order.courseTitle}</strong>
-                    <div class="cell-sub">Creator: {order.creatorName}</div>
+                    <div class="cell-sub">
+                      Creator: {order.creatorName}
+                      {#if isAdmin && order.creatorId !== profile.id}
+                        <span class="creator-ext-badge">Creator Lain</span>
+                      {/if}
+                    </div>
                   </td>
                   <td data-label="Transfer">
-                    <div class="mono amount-cell">{formatRupiah(order.amountIdr)}</div>
+                    <div class="mono amount-cell">{formatRupiah(order.amountIdr, { freeOnZero: false })}</div>
+                    {#if order.platformFeeIdr > 0}
+                      <div class="cell-sub mono">
+                        Kelas {formatRupiah(order.basePriceIdr, { freeOnZero: false })} + Fee {PLATFORM_FEE_PERCENT}% ({formatRupiah(order.platformFeeIdr, { freeOnZero: false })})
+                      </div>
+                    {/if}
                     <div class="cell-sub">{order.bankName}</div>
                     <div class="cell-sub mono">{order.bankAccountNumber} · {order.bankAccountHolder}</div>
                   </td>
@@ -1964,13 +2480,59 @@
                     >
                       {PAYMENT_STATUS_LABELS[order.status]}
                     </span>
+
+                    {#if order.paymentProofUrl}
+                      <div class="proof-status-line">
+                        Bukti diunggah{order.paymentConfirmedAt
+                          ? ` · ${formatDateTimeIndonesia(order.paymentConfirmedAt)}`
+                          : ''}
+                      </div>
+                      {#if order.paymentProofNote}
+                        <div class="cell-sub">Catatan pembeli: {order.paymentProofNote}</div>
+                      {/if}
+                    {:else if order.status === PAYMENT_STATUSES.PENDING}
+                      <div class="cell-sub">Belum mengunggah bukti transfer</div>
+                    {/if}
+
+                    {#if order.status === PAYMENT_STATUSES.VERIFIED && order.payoutStatus !== PAYOUT_STATUSES.NOT_APPLICABLE}
+                      <div class="payout-inline-wrap">
+                        <span
+                          class={`payout-chip ${
+                            order.payoutStatus === PAYOUT_STATUSES.PAID
+                              ? 'payout-chip--paid'
+                              : 'payout-chip--unpaid'
+                          }`}
+                        >
+                          Pencairan: {PAYOUT_STATUS_LABELS[order.payoutStatus]}
+                        </span>
+                      </div>
+                    {/if}
+
                     {#if order.verificationNote}
                       <div class="cell-sub">{order.verificationNote}</div>
                     {/if}
                   </td>
                   <td data-label="Aksi">
                     <div class="row-actions">
-                      {#if order.status === PAYMENT_STATUSES.PENDING || order.status === PAYMENT_STATUSES.EXPIRED}
+                      {#if isAdmin && order.paymentProofUrl}
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          onclick={() =>
+                            openProofViewer({
+                              title: `Bukti Transfer ${order.orderCode}`,
+                              subtitle: `${order.buyerName} · Total ${formatRupiah(order.amountIdr)} ke ${order.bankName}`,
+                              note: order.paymentProofNote,
+                              apiUrl: `/api/orders/${order.id}/proof`,
+                              storedPath: order.paymentProofUrl!,
+                            })}
+                        >
+                          <Icon name="eye-open" size={15} />
+                          Lihat Bukti
+                        </button>
+                      {/if}
+
+                      {#if isAdmin && (order.status === PAYMENT_STATUSES.PENDING || order.status === PAYMENT_STATUSES.EXPIRED)}
                         <button
                           type="button"
                           class="btn btn-primary btn-sm"
@@ -1979,6 +2541,17 @@
                         >
                           <Icon name="verify-check" size={15} />
                           {processingOrderId === order.id ? 'Memproses...' : 'Sudah Bayar'}
+                        </button>
+                      {/if}
+
+                      {#if isAdmin && order.status === PAYMENT_STATUSES.VERIFIED && order.payoutStatus === PAYOUT_STATUSES.UNPAID}
+                        <button
+                          type="button"
+                          class="btn btn-accent btn-sm"
+                          onclick={() => openDisburseDialog(order)}
+                        >
+                          <Icon name="bank-ledger" size={15} />
+                          Cairkan Dana
                         </button>
                       {/if}
 
@@ -1995,7 +2568,7 @@
                             : 'Email Tagihan'}
                       </button>
 
-                      {#if order.status === PAYMENT_STATUSES.PENDING}
+                      {#if isAdmin && order.status === PAYMENT_STATUSES.PENDING}
                         <button
                           type="button"
                           class="btn-danger-ghost"
@@ -2004,6 +2577,10 @@
                         >
                           Batalkan Pesanan
                         </button>
+                      {/if}
+
+                      {#if !isAdmin && order.status === PAYMENT_STATUSES.PENDING}
+                        <span class="cell-sub">Menunggu verifikasi Admin</span>
                       {/if}
                     </div>
                   </td>
@@ -2058,6 +2635,337 @@
     </div>
   {/if}
 
+  <!-- TAB 2: PENCAIRAN DANA CREATOR -->
+  {#if activeTab === 'payouts'}
+    <div class="studio-panel" role="tabpanel" aria-label={isAdmin ? 'Pencairan Dana Creator' : 'Status Pencairan Dana Anda'}>
+      <div class="panel-head">
+        <div>
+          <h2>{isAdmin ? 'Pencairan Dana ke Creator' : 'Status Pencairan Dana Anda'}</h2>
+          <p>
+            {#if isAdmin}
+              Pantau seluruh transaksi produk Creator lain yang sudah terverifikasi dan lacak mana yang belum dicairkan ke rekening Creator. Hak Creator sebesar 100% harga kelas, sedangkan biaya aplikasi {PLATFORM_FEE_PERCENT}% menjadi pendapatan platform.
+            {:else}
+              Pantau seluruh transaksi pelatihan Anda yang sudah diverifikasi Admin beserta status pencairan 100% harga kelas ke rekening utama Anda.
+            {/if}
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          disabled={loadingPayouts}
+          onclick={refreshPayouts}
+        >
+          {loadingPayouts ? 'Memuat...' : 'Muat Ulang Data'}
+        </button>
+      </div>
+
+      <div class="payout-metrics-grid" class:payout-metrics-grid--two={!isAdmin}>
+        <div class="metric-card metric-card--unpaid">
+          <span class="metric-kicker mono">BELUM DICAIRKAN</span>
+          <strong class="metric-amount mono">
+            {formatRupiah(payoutSummary.unpaidAmountIdr, { freeOnZero: false })}
+          </strong>
+          <span class="metric-sub">{payoutSummary.unpaidCount} pesanan terverifikasi menunggu transfer</span>
+        </div>
+
+        <div class="metric-card metric-card--paid">
+          <span class="metric-kicker mono">SUDAH DICAIRKAN</span>
+          <strong class="metric-amount mono">
+            {formatRupiah(payoutSummary.paidAmountIdr, { freeOnZero: false })}
+          </strong>
+          <span class="metric-sub">{payoutSummary.paidCount} pesanan selesai ditransfer</span>
+        </div>
+
+        {#if isAdmin}
+          <div class="metric-card metric-card--fee">
+            <span class="metric-kicker mono">FEE APLIKASI ({PLATFORM_FEE_PERCENT}%)</span>
+            <strong class="metric-amount mono">
+              {formatRupiah(payoutSummary.totalPlatformFeeIdr, { freeOnZero: false })}
+            </strong>
+            <span class="metric-sub">
+              Dari {payoutSummary.unpaidCount + payoutSummary.paidCount} transaksi terverifikasi Creator
+            </span>
+          </div>
+        {/if}
+      </div>
+
+      <div class="filter-bar" role="region" aria-label="Filter daftar pencairan dana">
+        <div class="filter-controls">
+          <div class="filter-field">
+            <label for="payout-status-filter" class="filter-label">Status</label>
+            <select
+              id="payout-status-filter"
+              class="select filter-select"
+              value={payoutFilter}
+              disabled={loadingPayouts}
+              onchange={handlePayoutFilterSelect}
+            >
+              {#each payoutFilterTabs as tab}
+                <option value={tab.value}>
+                  {tab.label} ({tab.value === 'UNPAID'
+                    ? payoutSummary.unpaidCount
+                    : tab.value === 'PAID'
+                      ? payoutSummary.paidCount
+                      : payoutSummary.unpaidCount + payoutSummary.paidCount})
+                </option>
+              {/each}
+            </select>
+          </div>
+
+          {#if isAdmin && payoutAvailableCreators.length > 0}
+            <div class="filter-field">
+              <label for="payout-creator-filter" class="filter-label">Creator</label>
+              <select
+                id="payout-creator-filter"
+                class="select filter-select"
+                value={payoutCreatorFilterId ?? ''}
+                disabled={loadingPayouts}
+                onchange={selectPayoutCreatorFilter}
+              >
+                <option value="">Semua Creator</option>
+                {#each payoutAvailableCreators as creator (creator.id)}
+                  <option value={creator.id}>{creator.fullName}</option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+        </div>
+
+        <span class="filter-summary mono">{payoutTotalItems} transaksi</span>
+      </div>
+
+      {#if payoutFeedback}
+        <div class="alert alert-success" role="status" aria-live="polite">{payoutFeedback}</div>
+      {/if}
+      {#if payoutError}
+        <div class="alert alert-error" role="alert">{payoutError}</div>
+      {/if}
+
+      {#if loadingPayouts && payoutOrders.length === 0}
+        <div class="empty-panel" role="status" aria-live="polite">
+          <p>Memuat daftar pencairan dana Creator...</p>
+        </div>
+      {:else if payoutOrders.length === 0}
+        <div class="empty-panel">
+          <Icon name="bank-ledger" size={28} />
+          <h3>
+            {#if payoutFilter === 'UNPAID'}
+              Tidak ada dana Creator yang belum dicairkan
+            {:else if payoutFilter === 'PAID'}
+              Belum ada riwayat pencairan dana
+            {:else}
+              Belum ada transaksi pencairan dana
+            {/if}
+          </h3>
+          <p>
+            {#if isAdmin}
+              Setiap pembayaran produk Creator lain yang Anda verifikasi (ACC) akan otomatis masuk ke daftar pencairan ini.
+            {:else}
+              Penjualan pelatihan Anda yang sudah diverifikasi Admin akan muncul di sini beserta status pencairannya.
+            {/if}
+          </p>
+        </div>
+      {:else}
+        <div tabindex="0" role="region" aria-labelledby="payout-table-caption" class="table-wrapper">
+          <table class="data-table">
+            <caption id="payout-table-caption">
+              Daftar Pencairan Dana Creator ({payoutTotalItems} transaksi)
+            </caption>
+            <thead>
+              <tr>
+                <th>Kode & Verifikasi</th>
+                <th>Pelatihan & Pembeli</th>
+                <th>{isAdmin ? 'Creator & Rekening Pencairan' : 'Rekening Pencairan Anda'}</th>
+                <th>Rincian Dana</th>
+                <th>Status Pencairan</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each payoutOrders as order (order.id)}
+                {@const creatorWaUrl = isAdmin
+                  ? buildWhatsAppUrl(
+                      order.creatorPhone,
+                      `Halo ${order.creatorName}, terkait pencairan dana pesanan ${order.orderCode} (${order.courseTitle}) sebesar ${formatRupiah(order.payoutAmountIdr)}.`
+                    )
+                  : null}
+                <tr>
+                  <th>
+                    <div class="mono order-code">{order.orderCode}</div>
+                    <div class="cell-sub">
+                      ACC: {formatDateTimeIndonesia(order.verifiedAt ?? order.createdAt)}
+                    </div>
+                  </th>
+                  <td data-label="Pelatihan">
+                    <strong>{order.courseTitle}</strong>
+                    <div class="cell-sub">Pembeli: {order.buyerName}</div>
+                  </td>
+                  <td data-label="Rekening Pencairan">
+                    {#if isAdmin}
+                      <strong>{order.creatorName}</strong>
+                    {/if}
+                    {#if order.creatorPayoutBankName && order.creatorPayoutAccountNumber}
+                      <div class="cell-sub">{order.creatorPayoutBankName}</div>
+                      <div class="payout-acct-row">
+                        <span class="mono">{order.creatorPayoutAccountNumber}</span>
+                        {#if isAdmin}
+                          <button
+                            type="button"
+                            class="copy-mini-btn"
+                            onclick={() =>
+                              copyAccountNumber(
+                                order.creatorPayoutAccountNumber!,
+                                `payout-acct-${order.id}`
+                              )}
+                          >
+                            {copiedAccountKey === `payout-acct-${order.id}` ? 'Tersalin' : 'Salin'}
+                          </button>
+                        {/if}
+                      </div>
+                      <div class="cell-sub">a.n. {order.creatorPayoutAccountHolder}</div>
+                    {:else}
+                      <div class="payout-missing-bank">
+                        {#if isAdmin}
+                          Creator belum mendaftarkan rekening bank.
+                        {:else}
+                          Belum ada rekening utama.
+                          <button
+                            type="button"
+                            class="inline-link-btn"
+                            onclick={() => (activeTab = 'bank')}
+                          >
+                            Atur Rekening
+                          </button>
+                        {/if}
+                      </div>
+                    {/if}
+
+                    {#if creatorWaUrl}
+                      <div class="cell-sub">
+                        <a
+                          href={creatorWaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="yt-inline-link"
+                        >
+                          Hubungi WhatsApp Creator
+                        </a>
+                      </div>
+                    {/if}
+                  </td>
+                  <td data-label="Rincian Dana">
+                    <div class="mono payout-hak-cell">{formatRupiah(order.payoutAmountIdr, { freeOnZero: false })}</div>
+                    <div class="cell-sub">Hak Creator (100% harga kelas)</div>
+                    <div class="cell-sub mono">
+                      Total bayar {formatRupiah(order.amountIdr, { freeOnZero: false })} · Fee {formatRupiah(order.platformFeeIdr, { freeOnZero: false })}
+                    </div>
+                  </td>
+                  <td data-label="Status">
+                    <span
+                      class={`status-tag ${
+                        order.payoutStatus === PAYOUT_STATUSES.PAID
+                          ? 'status-tag--verified'
+                          : 'status-tag--pending'
+                      }`}
+                    >
+                      {PAYOUT_STATUS_LABELS[order.payoutStatus]}
+                    </span>
+                    {#if order.payoutStatus === PAYOUT_STATUSES.PAID && order.payoutAt}
+                      <div class="cell-sub">
+                        Dicairkan: {formatDateTimeIndonesia(order.payoutAt)}
+                      </div>
+                    {/if}
+                    {#if order.payoutNote}
+                      <div class="cell-sub">Catatan: {order.payoutNote}</div>
+                    {/if}
+                  </td>
+                  <td data-label="Aksi">
+                    <div class="row-actions">
+                      {#if isAdmin && order.payoutStatus === PAYOUT_STATUSES.UNPAID}
+                        <button
+                          type="button"
+                          class="btn btn-primary btn-sm"
+                          onclick={() => openDisburseDialog(order)}
+                        >
+                          <Icon name="verify-check" size={15} />
+                          Catat Pencairan
+                        </button>
+                      {/if}
+
+                      {#if order.payoutStatus === PAYOUT_STATUSES.PAID && order.payoutProofUrl}
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          onclick={() =>
+                            openProofViewer({
+                              title: `Bukti Pencairan ${order.orderCode}`,
+                              subtitle: `Transfer ke ${order.creatorName} sebesar ${formatRupiah(order.payoutAmountIdr)}`,
+                              note: order.payoutNote,
+                              apiUrl: `/api/orders/${order.id}/payout-proof`,
+                              storedPath: order.payoutProofUrl!,
+                            })}
+                        >
+                          <Icon name="eye-open" size={15} />
+                          Lihat Bukti Pencairan
+                        </button>
+                      {:else if order.payoutStatus === PAYOUT_STATUSES.PAID}
+                        <span class="cell-sub">Dicairkan tanpa lampiran</span>
+                      {:else if !isAdmin}
+                        <span class="cell-sub">Menunggu transfer Admin</span>
+                      {/if}
+                    </div>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <nav class="pagination-bar" aria-label="Navigasi halaman pencairan dana">
+          <p class="pagination-summary mono" role="status" aria-live="polite">
+            Menampilkan {payoutRangeStart}–{payoutRangeEnd} dari {payoutTotalItems} transaksi · Halaman {payoutPage} dari {payoutTotalPages}
+          </p>
+
+          <div class="pagination-controls">
+            <button
+              type="button"
+              class="page-btn"
+              disabled={payoutPage <= 1 || loadingPayouts}
+              onclick={() => goToPayoutPage(payoutPage - 1)}
+            >
+              Sebelumnya
+            </button>
+
+            {#each payoutPaginationNumbers as item, idx (`p-${item}-${idx}`)}
+              {#if item === 'ellipsis'}
+                <span class="page-ellipsis" aria-hidden="true">…</span>
+              {:else}
+                <button
+                  type="button"
+                  class="page-btn page-btn--num mono"
+                  aria-current={item === payoutPage ? 'page' : undefined}
+                  disabled={loadingPayouts}
+                  onclick={() => goToPayoutPage(item)}
+                >
+                  {item}
+                </button>
+              {/if}
+            {/each}
+
+            <button
+              type="button"
+              class="page-btn"
+              disabled={payoutPage >= payoutTotalPages || loadingPayouts}
+              onclick={() => goToPayoutPage(payoutPage + 1)}
+            >
+              Berikutnya
+            </button>
+          </div>
+        </nav>
+      {/if}
+    </div>
+  {/if}
+
   <!-- TAB 2: KELOLA PELATIHAN & KURIKULUM VIDEO -->
   {#if activeTab === 'courses'}
     <div class="studio-panel" role="tabpanel" aria-label="Kelola Pelatihan dan Materi Video">
@@ -2071,9 +2979,12 @@
       {#if courseFeedback}
         <div class="alert alert-success" role="status" aria-live="polite">{courseFeedback}</div>
       {/if}
+      {#if courseError && !showCourseForm && !showLessonBuilder}
+        <div class="alert alert-error" role="alert">{courseError}</div>
+      {/if}
 
       {#if showCourseForm}
-        <form bind:this={courseFormEl} class="form-card" onsubmit={saveCourse}>
+        <form bind:this={courseFormEl} class="form-card" novalidate onsubmit={saveCourse}>
           <div class="form-card-head">
             <h3>{editingCourseId !== null ? 'Edit Pelatihan' : 'Buat Pelatihan Baru'}</h3>
             <button type="button" class="btn btn-secondary btn-sm" onclick={cancelCourseForm}>
@@ -2082,18 +2993,110 @@
           </div>
 
           <div class="field">
-            <label for="c-title">Judul Pelatihan</label>
-            <input id="c-title" type="text" class="input" required minlength="5" placeholder="Contoh: Pengantar Analisis Kebijakan Publik" bind:value={cTitle} />
+            <label for="c-title">Judul Pelatihan <span class="req-mark" aria-hidden="true">*</span></label>
+            <input
+              id="c-title"
+              type="text"
+              class="input"
+              class:input--invalid={Boolean(courseVisibleErrors.title)}
+              required
+              minlength={COURSE_FIELD_RULES.titleMin}
+              maxlength={COURSE_FIELD_RULES.titleMax}
+              aria-invalid={courseVisibleErrors.title ? 'true' : 'false'}
+              aria-describedby="c-title-hint"
+              placeholder="Contoh: Pengantar Analisis Kebijakan Publik"
+              bind:value={cTitle}
+              oninput={() => {
+                if (cServerFieldErrors.title) {
+                  cServerFieldErrors = { ...cServerFieldErrors, title: undefined };
+                }
+              }}
+              onblur={() => (cTouched.title = true)}
+            />
+            <div id="c-title-hint" class="field-meta">
+              {#if courseVisibleErrors.title}
+                <span id="c-title-error" class="field-error-msg">
+                  <Icon name="alert-diamond" size={14} />
+                  <span>{courseVisibleErrors.title}</span>
+                </span>
+              {:else}
+                <span>Min. {COURSE_FIELD_RULES.titleMin} karakter</span>
+              {/if}
+              <span class="field-meta-count" class:field-meta-count--err={Boolean(courseVisibleErrors.title)}>
+                {cTitleLen}/{COURSE_FIELD_RULES.titleMax}
+              </span>
+            </div>
           </div>
 
           <div class="field">
-            <label for="c-subtitle">Ringkasan Singkat (tampil di kartu katalog)</label>
-            <input id="c-subtitle" type="text" class="input" required minlength="10" placeholder="Jelaskan manfaat inti kelas ini dalam satu kalimat padat." bind:value={cSubtitle} />
+            <label for="c-subtitle">Ringkasan Singkat (tampil di kartu katalog) <span class="req-mark" aria-hidden="true">*</span></label>
+            <input
+              id="c-subtitle"
+              type="text"
+              class="input"
+              class:input--invalid={Boolean(courseVisibleErrors.subtitle)}
+              required
+              minlength={COURSE_FIELD_RULES.subtitleMin}
+              maxlength={COURSE_FIELD_RULES.subtitleMax}
+              aria-invalid={courseVisibleErrors.subtitle ? 'true' : 'false'}
+              aria-describedby="c-subtitle-hint"
+              placeholder="Jelaskan manfaat inti kelas ini dalam satu kalimat padat."
+              bind:value={cSubtitle}
+              oninput={() => {
+                if (cServerFieldErrors.subtitle) {
+                  cServerFieldErrors = { ...cServerFieldErrors, subtitle: undefined };
+                }
+              }}
+              onblur={() => (cTouched.subtitle = true)}
+            />
+            <div id="c-subtitle-hint" class="field-meta">
+              {#if courseVisibleErrors.subtitle}
+                <span id="c-subtitle-error" class="field-error-msg">
+                  <Icon name="alert-diamond" size={14} />
+                  <span>{courseVisibleErrors.subtitle}</span>
+                </span>
+              {:else}
+                <span>Min. {COURSE_FIELD_RULES.subtitleMin} karakter</span>
+              {/if}
+              <span class="field-meta-count" class:field-meta-count--err={Boolean(courseVisibleErrors.subtitle)}>
+                {cSubtitleLen}/{COURSE_FIELD_RULES.subtitleMax}
+              </span>
+            </div>
           </div>
 
           <div class="field">
-            <label for="c-desc">Deskripsi Lengkap Pelatihan</label>
-            <textarea id="c-desc" class="textarea" required minlength="20" placeholder="Uraikan cakupan materi, studi kasus, dan kompetensi yang dikuasai peserta." bind:value={cDescription}></textarea>
+            <label for="c-desc">Deskripsi Lengkap Pelatihan <span class="req-mark" aria-hidden="true">*</span></label>
+            <textarea
+              id="c-desc"
+              class="textarea"
+              class:input--invalid={Boolean(courseVisibleErrors.description)}
+              required
+              minlength={COURSE_FIELD_RULES.descriptionMin}
+              maxlength={COURSE_FIELD_RULES.descriptionMax}
+              aria-invalid={courseVisibleErrors.description ? 'true' : 'false'}
+              aria-describedby="c-desc-hint"
+              placeholder="Uraikan cakupan materi, studi kasus, dan kompetensi yang dikuasai peserta."
+              bind:value={cDescription}
+              oninput={() => {
+                if (cServerFieldErrors.description) {
+                  cServerFieldErrors = { ...cServerFieldErrors, description: undefined };
+                }
+              }}
+              onblur={() => (cTouched.description = true)}
+            ></textarea>
+            <div id="c-desc-hint" class="field-meta">
+              {#if courseVisibleErrors.description}
+                <span id="c-desc-error" class="field-error-msg">
+                  <Icon name="alert-diamond" size={14} />
+                  <span>{courseVisibleErrors.description}</span>
+                </span>
+              {:else}
+                <span>Min. {COURSE_FIELD_RULES.descriptionMin} karakter</span>
+              {/if}
+              <span class="field-meta-count" class:field-meta-count--err={Boolean(courseVisibleErrors.description)}>
+                {cDescriptionLen.toLocaleString('id-ID')}/{COURSE_FIELD_RULES.descriptionMax.toLocaleString('id-ID')}
+              </span>
+            </div>
           </div>
 
           <div class="form-grid-2">
@@ -2171,7 +3174,7 @@
 
             {#if cPricingType !== PRICING_TYPES.FREE}
               <div class="field">
-                <label for="c-price">Harga Pelatihan (Rupiah)</label>
+                <label for="c-price">Harga Pelatihan (Rupiah) <span class="req-mark" aria-hidden="true">*</span></label>
                 <div class="currency-input-wrap">
                   <span class="currency-prefix mono" aria-hidden="true">Rp</span>
                   <input
@@ -2180,62 +3183,48 @@
                     inputmode="numeric"
                     autocomplete="off"
                     class="input mono currency-input"
+                    class:input--invalid={Boolean(courseVisibleErrors.priceIdr)}
                     placeholder="95.000"
                     required
+                    aria-invalid={courseVisibleErrors.priceIdr ? 'true' : 'false'}
+                    aria-describedby="c-price-hint"
                     value={cPriceDisplay}
                     oninput={handlePriceInput}
+                    onblur={() => (cTouched.priceIdr = true)}
                   />
                 </div>
-                <span class="field-hint">
-                  {#if bankAccounts.length > 0}
-                    Default: {bankAccounts.length} rekening terdaftar (utama: {primaryBankAccount?.bankName} · {primaryBankAccount?.accountNumber}). Pembeli dapat memilih rekening tujuan saat bayar.
+                <div id="c-price-hint" class="field-meta">
+                  {#if courseVisibleErrors.priceIdr}
+                    <span id="c-price-error" class="field-error-msg">
+                      <Icon name="alert-diamond" size={14} />
+                      <span>{courseVisibleErrors.priceIdr}</span>
+                    </span>
                   {:else}
-                    Belum ada rekening terdaftar. Centang rekening khusus di bawah atau tambahkan di tab Rekening.
+                    <span>Minimal Rp 10.000</span>
                   {/if}
-                </span>
+                </div>
+                <div class="fee-preview-box">
+                  <div class="fee-preview-row">
+                    <span>Harga Pelatihan Anda (Hak Anda 100%)</span>
+                    <strong class="mono">{formatRupiah(coursePriceBreakdown.basePriceIdr, { freeOnZero: false })}</strong>
+                  </div>
+                  <div class="fee-preview-row">
+                    <span>Biaya Aplikasi {PLATFORM_FEE_PERCENT}% (dibayar peserta)</span>
+                    <span class="mono">+ {formatRupiah(coursePriceBreakdown.platformFeeIdr, { freeOnZero: false })}</span>
+                  </div>
+                  <div class="fee-preview-row fee-preview-row--total">
+                    <span>Total Dibayar Peserta ke Rekening Admin</span>
+                    <strong class="mono">{formatRupiah(coursePriceBreakdown.totalPayableIdr, { freeOnZero: false })}</strong>
+                  </div>
+                </div>
               </div>
             {/if}
           </div>
 
-          {#if cPricingType !== PRICING_TYPES.FREE}
-            <div class="custom-bank-toggle">
-              <input
-                id="c-custom-bank"
-                type="checkbox"
-                bind:checked={cUseCustomBank}
-              />
-              <label for="c-custom-bank">Gunakan rekening tujuan transfer khusus untuk pelatihan ini (berbeda dari rekening default)</label>
+          {#if courseError}
+            <div class="alert alert-error alert-mb-4" role="alert">
+              <strong>Belum dapat disimpan:</strong> {courseError}
             </div>
-
-            {#if cUseCustomBank}
-              <div class="form-grid-3 custom-bank-fields">
-                <div class="field">
-                  <label for="cb-name">Nama Bank</label>
-                  <input
-                    id="cb-name"
-                    list="course-custom-banks-list"
-                    type="text"
-                    class="input"
-                    required
-                    placeholder="Ketik atau pilih bank (mis. BCA, BRI, Jago, bjb)"
-                    bind:value={cCustomBankName}
-                  />
-                  <datalist id="course-custom-banks-list">
-                    {#each INDONESIAN_BANKS as bank}
-                      <option value={bank}></option>
-                    {/each}
-                  </datalist>
-                </div>
-                <div class="field">
-                  <label for="cb-num">Nomor Rekening</label>
-                  <input id="cb-num" type="text" inputmode="numeric" class="input mono" required bind:value={cCustomAccountNumber} />
-                </div>
-                <div class="field">
-                  <label for="cb-holder">Nama Pemilik Rekening</label>
-                  <input id="cb-holder" type="text" class="input" required bind:value={cCustomAccountHolder} />
-                </div>
-              </div>
-            {/if}
           {/if}
 
           <div class="form-actions">
@@ -2330,14 +3319,11 @@
               <div>
                 <h3>{selectedCourse.title}</h3>
                 <p class="cell-sub">
-                  Rekening tujuan:
-                  {#if selectedCourse.effectiveBankAccounts.length > 1}
-                    <strong>{selectedCourse.effectiveBankAccounts.length} rekening aktif</strong>
-                    ({selectedCourse.effectiveBankAccounts.map((b) => b.bankName).join(', ')})
-                  {:else if selectedCourse.effectiveBankAccount}
-                    <strong class="mono">{selectedCourse.effectiveBankAccount.bankName} · {selectedCourse.effectiveBankAccount.accountNumber}</strong> (a.n. {selectedCourse.effectiveBankAccount.accountHolderName})
+                  {#if selectedCourse.pricingType === PRICING_TYPES.FREE}
+                    Kelas gratis · Peserta dapat langsung belajar tanpa pembayaran
                   {:else}
-                    Gratis / belum perlu rekening
+                    {@const selectedBreakdown = calculatePaymentBreakdown(selectedCourse.priceIdr)}
+                    Harga Anda: <strong class="mono">{formatRupiah(selectedBreakdown.basePriceIdr)}</strong> · Total dibayar peserta: <strong class="mono">{formatRupiah(selectedBreakdown.totalPayableIdr)}</strong> (termasuk biaya aplikasi {PLATFORM_FEE_PERCENT}%). Transfer peserta masuk ke rekening resmi Admin.
                   {/if}
                 </p>
               </div>
@@ -2373,7 +3359,7 @@
                     })}
                 >
                   <Icon name="trash-bin" size={14} />
-                  Hapus Kelas
+                  Hapus Pelatihan
                 </button>
               </div>
             </div>
@@ -2401,8 +3387,22 @@
                     </select>
                   </div>
                   <div class="field">
-                    <label for="l-title">Judul Video Materi</label>
-                    <input id="l-title" type="text" class="input" required minlength="3" placeholder="Judul materi video" bind:value={lessonTitle} />
+                    <label for="l-title">Judul Video Materi <span class="req-mark" aria-hidden="true">*</span></label>
+                    <input
+                      id="l-title"
+                      type="text"
+                      class="input"
+                      required
+                      minlength="3"
+                      maxlength="220"
+                      aria-describedby="l-title-hint"
+                      placeholder="Judul materi video"
+                      bind:value={lessonTitle}
+                    />
+                    <div id="l-title-hint" class="field-meta">
+                      <span>Min. 3 karakter</span>
+                      <span class="field-meta-count">{lessonTitle.trim().length}/220</span>
+                    </div>
                   </div>
                 </div>
 
@@ -2892,8 +3892,17 @@
                 </div>
 
                 <div class="field">
-                  <label for="l-summary">Ringkasan Singkat Materi (opsional)</label>
-                  <input id="l-summary" type="text" class="input" placeholder="Poin pembelajaran utama dari video ini" bind:value={lessonSummary} />
+                  <span id="l-summary-label" class="field-label-text">Ringkasan Materi (opsional)</span>
+                  <LessonRichTextEditor
+                    id="l-summary"
+                    ariaLabelledBy="l-summary-label"
+                    bind:value={lessonSummary}
+                    disabled={addingLesson || uploadingVideo}
+                    placeholder="Tulis poin pembelajaran, daftar langkah, catatan kode, atau tautan referensi (https://)..."
+                  />
+                  <span class="field-hint">
+                    Mendukung format teks, subjudul, daftar, kutipan, kode, tabel, dan tautan aman (https://). Konten disanitasi otomatis di server dan browser untuk mencegah XSS dan skrip berbahaya.
+                  </span>
                 </div>
 
                 {#if selectedCourse.pricingType === PRICING_TYPES.PAID}
@@ -3098,14 +4107,22 @@
     </div>
   {/if}
 
-  <!-- TAB 3: KONFIGURASI REKENING TUJUAN TRANSFER (MULTI-REKENING) -->
+  <!-- TAB 4: KONFIGURASI REKENING BANK -->
   {#if activeTab === 'bank'}
-    <div class="studio-panel" role="tabpanel" aria-label="Konfigurasi Rekening Tujuan Transfer">
+    <div class="studio-panel" role="tabpanel" aria-label={isAdmin ? 'Konfigurasi Rekening Tujuan Transfer Resmi' : 'Konfigurasi Rekening Pencairan Dana'}>
       <div class="panel-head">
         <div>
-          <h2>Konfigurasi Rekening Tujuan Transfer</h2>
+          <h2>
+            {isAdmin
+              ? 'Konfigurasi Rekening Tujuan Transfer Resmi'
+              : 'Konfigurasi Rekening Pencairan Dana'}
+          </h2>
           <p>
-            Anda dapat mendaftarkan lebih dari satu rekening bank tujuan transfer (mis. BCA, Mandiri, BNI, BSI). Semua rekening di daftar ini otomatis tersedia untuk dipilih pembeli saat membayar pelatihan berbayar Anda, dan rekening yang dipilih akan tercantum jelas pada email tagihan.
+            {#if isAdmin}
+              Rekening pada daftar ini otomatis tampil pada halaman pembayaran dan email tagihan seluruh pelatihan berbayar (termasuk pelatihan Creator lain). Peserta mentransfer total pembayaran (harga kelas + biaya aplikasi {PLATFORM_FEE_PERCENT}%) ke rekening Admin ini.
+            {:else}
+              Rekening utama pada daftar ini digunakan Admin untuk mencairkan dana hasil penjualan pelatihan berbayar Anda (100% dari harga pelatihan). Pembayaran peserta sendiri masuk terlebih dahulu ke rekening resmi Admin.
+            {/if}
           </p>
         </div>
       </div>
@@ -3123,7 +4140,7 @@
           {#if bankAccounts.length === 0}
             <div class="empty-panel">
               <Icon name="bank-ledger" size={26} />
-              <h4>Belum ada rekening tujuan transfer</h4>
+              <h4>{isAdmin ? 'Belum ada rekening tujuan transfer' : 'Belum ada rekening pencairan dana'}</h4>
               <p>Tambahkan rekening bank pertama Anda melalui formulir di samping.</p>
             </div>
           {:else}
@@ -3176,7 +4193,15 @@
 
         <form class="form-card bank-form" onsubmit={saveBankAccount}>
           <div class="form-card-head">
-            <h3>{editingBankId !== null ? 'Edit Rekening Tujuan' : 'Tambah Rekening Tujuan Baru'}</h3>
+            <h3>
+              {editingBankId !== null
+                ? isAdmin
+                  ? 'Edit Rekening Tujuan Resmi'
+                  : 'Edit Rekening Pencairan'
+                : isAdmin
+                  ? 'Tambah Rekening Tujuan Baru'
+                  : 'Tambah Rekening Pencairan Baru'}
+            </h3>
             {#if editingBankId !== null}
               <button type="button" class="btn btn-secondary btn-sm" onclick={resetBankForm}>
                 Batal
@@ -3206,16 +4231,19 @@
           </div>
 
           <div class="field">
-            <label for="bank-account-num">Nomor Rekening</label>
+            <label for="bank-account-num">Nomor Rekening <span class="req-mark" aria-hidden="true">*</span></label>
             <input
               id="bank-account-num"
               type="text"
               inputmode="numeric"
               class="input mono"
               required
+              minlength="5"
+              aria-describedby="bank-account-num-hint"
               placeholder="Contoh: 7420981145"
               bind:value={accountNumber}
             />
+            <span id="bank-account-num-hint" class="field-hint">Min. 5 digit angka</span>
           </div>
 
           <div class="field">
@@ -3243,7 +4271,7 @@
               {:else if editingBankId !== null}
                 Simpan Perubahan Rekening
               {:else}
-                Tambah Rekening Tujuan
+                {isAdmin ? 'Tambah Rekening Tujuan' : 'Tambah Rekening Pencairan'}
               {/if}
             </button>
           </div>
@@ -3289,6 +4317,176 @@
       <p>Log email belum tersedia.</p>
     {/if}
   </div>
+</dialog>
+
+<dialog
+  bind:this={proofDialogEl}
+  class="cendekia-dialog cendekia-dialog--wide"
+  aria-labelledby="proof-viewer-title"
+  onclick={(e) => handleDialogBackdropClick(e, proofDialogEl)}
+>
+  <div class="dialog-header">
+    <div>
+      <h1 id="proof-viewer-title" class="dialog-heading">{proofModalTitle}</h1>
+      {#if proofModalSubtitle}
+        <p class="cell-sub">{proofModalSubtitle}</p>
+      {/if}
+      {#if proofModalNote}
+        <p class="cell-sub"><strong>Catatan:</strong> {proofModalNote}</p>
+      {/if}
+    </div>
+    <div class="dialog-head-actions">
+      {#if proofModalUrl}
+        <a
+          href={proofModalUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-secondary btn-sm"
+        >
+          <Icon name="external-link" size={15} />
+          Buka di Tab Baru
+        </a>
+      {/if}
+      <button type="button" class="btn btn-secondary btn-sm" onclick={() => proofDialogEl?.close()}>
+        <Icon name="close-mark" size={16} />
+        Tutup
+      </button>
+    </div>
+  </div>
+  <div class="dialog-body proof-viewer-body">
+    {#if proofModalUrl}
+      {#if proofModalIsPdf}
+        <iframe
+          src={proofModalUrl}
+          title={proofModalTitle}
+          class="email-modal-iframe"
+        ></iframe>
+      {:else}
+        <img
+          src={proofModalUrl}
+          alt={proofModalTitle}
+          class="image-preview-full"
+        />
+      {/if}
+    {/if}
+  </div>
+</dialog>
+
+<dialog
+  bind:this={payoutDialogEl}
+  class="cendekia-dialog"
+  aria-labelledby="payout-dialog-title"
+  onclick={(e) => {
+    if (!submittingPayout) handleDialogBackdropClick(e, payoutDialogEl);
+  }}
+>
+  {#if activePayoutOrder}
+    <div class="dialog-header">
+      <div>
+        <h1 id="payout-dialog-title" class="dialog-heading">Catat Pencairan Dana Creator</h1>
+        <p class="cell-sub mono">
+          {activePayoutOrder.orderCode} · {activePayoutOrder.courseTitle}
+        </p>
+      </div>
+      <button
+        type="button"
+        class="btn btn-secondary btn-sm"
+        disabled={submittingPayout}
+        onclick={() => payoutDialogEl?.close()}
+      >
+        <Icon name="close-mark" size={16} />
+        Tutup
+      </button>
+    </div>
+
+    <form class="dialog-body disburse-form" onsubmit={submitDisbursePayout}>
+      <div class="disburse-summary-box">
+        <div class="disburse-summary-row">
+          <span>Creator</span>
+          <strong>{activePayoutOrder.creatorName}</strong>
+        </div>
+        <div class="disburse-summary-row">
+          <span>Hak Creator (100% Harga Kelas)</span>
+          <strong class="mono disburse-amount-big">
+            {formatRupiah(activePayoutOrder.payoutAmountIdr)}
+          </strong>
+        </div>
+        <div class="disburse-summary-row">
+          <span>Rekening Pencairan Creator</span>
+          <div class="disburse-bank-val">
+            {#if activePayoutOrder.creatorPayoutBankName && activePayoutOrder.creatorPayoutAccountNumber}
+              <strong>{activePayoutOrder.creatorPayoutBankName}</strong>
+              <div class="payout-acct-row">
+                <span class="mono">{activePayoutOrder.creatorPayoutAccountNumber}</span>
+                <button
+                  type="button"
+                  class="copy-mini-btn"
+                  onclick={() =>
+                    copyAccountNumber(
+                      activePayoutOrder!.creatorPayoutAccountNumber!,
+                      `modal-acct-${activePayoutOrder!.id}`
+                    )}
+                >
+                  {copiedAccountKey === `modal-acct-${activePayoutOrder.id}` ? 'Tersalin' : 'Salin'}
+                </button>
+              </div>
+              <span class="cell-sub">a.n. {activePayoutOrder.creatorPayoutAccountHolder}</span>
+            {:else}
+              <span class="payout-missing-bank">Creator belum mendaftarkan rekening bank.</span>
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      {#if disburseError}
+        <div class="alert alert-error" role="alert">{disburseError}</div>
+      {/if}
+
+      <div class="field">
+        <label for="disburse-note">Catatan / Nomor Referensi Transfer (opsional)</label>
+        <input
+          id="disburse-note"
+          type="text"
+          class="input"
+          maxlength="300"
+          placeholder="Contoh: Transfer BCA Ref #TRF-88219 tanggal hari ini"
+          bind:value={disburseNote}
+        />
+      </div>
+
+      <div class="field">
+        <label for="disburse-proof">Bukti Transfer Pencairan (opsional, JPG/PNG/WebP/PDF maks. 5 MB)</label>
+        <input
+          bind:this={disburseFileInputEl}
+          id="disburse-proof"
+          type="file"
+          class="input"
+          accept="image/jpeg,image/png,image/webp,application/pdf"
+          onchange={handleDisburseProofChange}
+        />
+        {#if disburseProofFile}
+          <span class="field-hint mono">
+            File dipilih: {disburseProofFile.name} ({formatFileSize(disburseProofFile.size)})
+          </span>
+        {/if}
+      </div>
+
+      <div class="form-actions disburse-actions">
+        <button
+          type="button"
+          class="btn btn-secondary"
+          disabled={submittingPayout}
+          onclick={() => payoutDialogEl?.close()}
+        >
+          Batal
+        </button>
+        <button type="submit" class="btn btn-primary" disabled={submittingPayout}>
+          <Icon name="verify-check" size={16} />
+          {submittingPayout ? 'Menyimpan Pencairan...' : 'Catat Sudah Dicairkan'}
+        </button>
+      </div>
+    </form>
+  {/if}
 </dialog>
 
 <dialog
@@ -3443,7 +4641,7 @@
         {#if confirmingDelete}
           Memproses...
         {:else if pendingDelete.kind === 'course'}
-          Ya, Hapus Kelas
+          Ya, Hapus Pelatihan
         {:else if pendingDelete.kind === 'module'}
           Ya, Hapus Modul
         {:else if pendingDelete.kind === 'lesson'}
@@ -3655,32 +4853,53 @@
 
   .studio-tabs {
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.6rem;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 0.25rem;
     border-block-end: 1px solid var(--border-hairline);
-    padding-block-end: 1rem;
+    scrollbar-width: thin;
   }
 
   .studio-tab {
+    position: relative;
+    flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
-    min-height: 46px;
-    padding: 0.55rem 1.1rem;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-strong);
-    background-color: var(--surface-paper);
-    color: var(--ink-primary);
+    gap: 0.45rem;
+    min-height: 48px;
+    padding: 0.65rem 1rem;
+    border: 0;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background-color: transparent;
+    color: var(--ink-secondary);
     font: inherit;
     font-size: var(--text-sm);
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
+    transition:
+      color var(--dur-fast) var(--ease-editorial),
+      background-color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .studio-tab:hover {
+    color: var(--ink-primary);
+    background-color: rgba(15, 61, 62, 0.05);
   }
 
   .studio-tab--active {
+    color: var(--surface-teal);
+    font-weight: 700;
+    background-color: var(--surface-teal-soft);
+  }
+
+  .studio-tab--active::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    height: 3px;
     background-color: var(--surface-teal);
-    border-color: var(--surface-teal);
-    color: var(--ink-on-teal);
   }
 
   .tab-counter {
@@ -3690,6 +4909,20 @@
     border-radius: var(--radius-sm);
     font-size: 0.72rem;
     font-weight: 700;
+  }
+
+  .tab-muted-count {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    padding: 0.08rem 0.4rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-parchment);
+  }
+
+  .studio-tab--active .tab-muted-count {
+    background-color: rgba(15, 61, 62, 0.12);
+    color: var(--surface-teal);
   }
 
   .studio-panel {
@@ -3783,6 +5016,58 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.65rem;
+  }
+
+  .req-mark {
+    color: var(--accent-terracotta);
+    font-weight: 700;
+  }
+
+  .field-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.4rem 0.75rem;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    line-height: 1.45;
+  }
+
+  .field-meta-count {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-secondary);
+  }
+
+  .field-meta-count--err {
+    color: var(--status-rejected);
+    font-weight: 600;
+  }
+
+  .input--invalid {
+    border-color: var(--status-rejected);
+    background-color: var(--status-rejected-bg);
+  }
+
+  .input--invalid:focus {
+    border-color: var(--status-rejected);
+    box-shadow: 0 0 0 3px rgba(158, 42, 43, 0.16);
+  }
+
+  .field-error-msg {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.35rem;
+    margin: 0;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--status-rejected);
+    line-height: 1.45;
+  }
+
+  .field-error-msg :global(svg) {
+    flex-shrink: 0;
+    margin-block-start: 0.12rem;
   }
 
   .currency-input-wrap {
@@ -4110,7 +5395,8 @@
     min-width: 0;
   }
 
-  .video-source-heading {
+  .video-source-heading,
+  .field-label-text {
     font-size: var(--text-xs);
     font-weight: 700;
     color: var(--ink-primary);
@@ -5002,71 +6288,80 @@
     color: var(--ink-secondary);
   }
 
-  .payment-filter-tabs {
-    display: inline-flex;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    gap: 0.25rem;
-    width: fit-content;
-    max-width: 100%;
-    padding: 0.25rem;
-    background-color: var(--surface-parchment);
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    padding: 0.75rem 1rem;
+    background-color: var(--surface-paper);
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-md);
   }
 
-  .payment-filter-tab {
-    position: relative;
-    flex: 0 0 auto;
+  .filter-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem 1rem;
+    min-width: 0;
+  }
+
+  .filter-field {
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    min-height: 44px;
-    padding: 0.45rem 0.9rem;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background-color: transparent;
+    min-width: 0;
+  }
+
+  .filter-label {
+    font-size: var(--text-xs);
+    font-weight: 700;
     color: var(--ink-secondary);
-    font: inherit;
+    white-space: nowrap;
+  }
+
+  .filter-select {
+    width: auto;
+    min-width: 175px;
+    min-height: 44px;
+    padding: 0.45rem 0.8rem;
     font-size: var(--text-sm);
+  }
+
+  .filter-quick-action {
+    flex-shrink: 0;
+  }
+
+  .filter-summary {
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
     font-weight: 600;
     white-space: nowrap;
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-editorial),
-      color var(--dur-fast) var(--ease-editorial);
   }
 
-  .payment-filter-tab:hover:not(:disabled) {
-    background-color: rgba(15, 61, 62, 0.08);
-    color: var(--ink-primary);
-  }
+  @media (max-width: 640px) {
+    .filter-bar {
+      padding: 0.75rem;
+    }
 
-  .payment-filter-tab[aria-selected='true'] {
-    background-color: var(--surface-teal);
-    color: var(--ink-on-teal);
-  }
+    .filter-controls {
+      width: 100%;
+      flex-direction: column;
+      align-items: stretch;
+    }
 
-  .payment-filter-tab[aria-selected='true']::after {
-    content: '';
-    position: absolute;
-    inset-inline: 0.7rem;
-    inset-block-end: 0;
-    border-block-end: 3px solid var(--accent-gold-dark);
-  }
+    .filter-field {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.25rem;
+    }
 
-  .filter-count {
-    font-size: 0.72rem;
-    padding: 0.08rem 0.42rem;
-    border-radius: var(--radius-sm);
-    background-color: rgba(15, 61, 62, 0.1);
-    color: var(--ink-primary);
-    font-weight: 700;
-  }
-
-  .payment-filter-tab[aria-selected='true'] .filter-count {
-    background-color: rgba(247, 244, 238, 0.18);
-    color: var(--ink-on-teal);
+    .filter-select,
+    .filter-quick-action {
+      width: 100%;
+    }
   }
 
   .pagination-bar {
@@ -5138,9 +6433,246 @@
     font-size: var(--text-sm);
   }
 
+  .creator-ext-badge {
+    display: inline-flex;
+    align-items: center;
+    margin-inline-start: 0.35rem;
+    padding: 0.08rem 0.4rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-parchment);
+    border: 1px solid var(--border-strong);
+    color: var(--surface-teal);
+    font-size: 0.68rem;
+    font-weight: 700;
+  }
+
+  .proof-status-line {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--status-verified);
+    margin-block-start: 0.25rem;
+  }
+
+  .payout-inline-wrap {
+    margin-block-start: 0.3rem;
+  }
+
+  .payout-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.12rem 0.45rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.7rem;
+    font-weight: 700;
+  }
+
+  .payout-chip--unpaid {
+    background-color: var(--status-pending-bg);
+    color: var(--status-pending);
+    border: 1px solid #ebd0ac;
+  }
+
+  .payout-chip--paid {
+    background-color: var(--status-verified-bg);
+    color: var(--status-verified);
+    border: 1px solid #b5decb;
+  }
+
+  .payout-metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .payout-metrics-grid--two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metric-card {
+    padding: 1.1rem 1.2rem;
+    background-color: var(--surface-paper);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .metric-card--unpaid {
+    border-inline-start: 4px solid var(--accent-terracotta);
+  }
+
+  .metric-card--paid {
+    border-inline-start: 4px solid var(--status-verified);
+  }
+
+  .metric-card--fee {
+    border-inline-start: 4px solid var(--surface-teal);
+  }
+
+  .metric-kicker {
+    font-size: 0.7rem;
+    letter-spacing: 0.08em;
+    color: var(--ink-secondary);
+    font-weight: 600;
+  }
+
+  .metric-amount {
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+  }
+
+  .metric-sub {
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+  }
+
+  .payout-acct-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    margin-block-start: 0.12rem;
+  }
+
+  .copy-mini-btn {
+    min-height: 28px;
+    padding: 0.12rem 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background-color: var(--surface-canvas);
+    color: var(--surface-teal);
+    font: inherit;
+    font-size: 0.7rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .copy-mini-btn:hover {
+    background-color: var(--surface-teal);
+    border-color: var(--surface-teal);
+    color: var(--ink-on-teal);
+  }
+
+  .payout-missing-bank {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--status-rejected);
+    margin-block-start: 0.15rem;
+  }
+
+  .inline-link-btn {
+    background: none;
+    border: 0;
+    padding: 0;
+    margin-inline-start: 0.25rem;
+    color: var(--surface-teal);
+    font: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .payout-hak-cell {
+    font-weight: 700;
+    color: var(--surface-teal);
+  }
+
+  .fee-preview-box {
+    margin-block-start: 0.55rem;
+    padding: 0.75rem 0.9rem;
+    background-color: var(--surface-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+  }
+
+  .fee-preview-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .fee-preview-row--total {
+    padding-block-start: 0.4rem;
+    border-block-start: 1px dashed var(--border-strong);
+    color: var(--ink-primary);
+    font-size: var(--text-sm);
+  }
+
+  .fee-preview-row--total strong {
+    color: var(--accent-terracotta);
+  }
+
+  .dialog-head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+  }
+
+  .proof-viewer-body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--surface-canvas);
+  }
+
+  .disburse-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.95rem;
+  }
+
+  .disburse-summary-box {
+    padding: 0.95rem 1.05rem;
+    background-color: var(--surface-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    font-size: var(--text-sm);
+  }
+
+  .disburse-summary-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .disburse-summary-row > span:first-child {
+    color: var(--ink-secondary);
+    font-size: var(--text-xs);
+  }
+
+  .disburse-amount-big {
+    font-size: 1.15rem;
+    color: var(--surface-teal);
+  }
+
+  .disburse-bank-val {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  .disburse-actions {
+    justify-content: flex-end;
+  }
+
   @media (max-width: 960px) {
     .courses-workspace,
     .bank-workspace,
+    .payout-metrics-grid,
+    .payout-metrics-grid--two,
     .form-grid-2,
     .form-grid-3 {
       grid-template-columns: minmax(0, 1fr);

@@ -6,6 +6,7 @@ import {
 } from '@/shared/constants/platform';
 import { AppError } from '@/shared/domain/AppError';
 import { resolvePlayableVideo, slugifyText } from '@/shared/utils/formatters';
+import { sanitizeLessonHtml } from '@/shared/utils/sanitizeLessonHtml';
 import type { IRequest, IRequestHandler } from '@/shared/mediator/Mediator';
 import { canManageCourses } from '@/modules/auth/domain/User';
 import {
@@ -434,7 +435,7 @@ export class AddCourseLessonHandler
       courseId: command.courseId,
       moduleId: command.moduleId,
       title: command.title,
-      summary: command.summary ?? null,
+      summary: sanitizeLessonHtml(command.summary),
       videoUrl: normalizedVideo.url,
       durationSeconds: Math.max(1, Math.round(command.durationSeconds)),
       isFreePreview: effectivePreview,
@@ -483,7 +484,7 @@ export class UpdateCourseLessonHandler
       lessonId: command.lessonId,
       moduleId: command.moduleId,
       title: command.title,
-      summary: command.summary ?? null,
+      summary: sanitizeLessonHtml(command.summary),
       videoUrl: normalizedVideo.url,
       durationSeconds: Math.max(1, Math.round(command.durationSeconds)),
       isFreePreview: effectivePreview,

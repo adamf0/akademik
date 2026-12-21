@@ -4,6 +4,7 @@ import {
   type EmailDeliveryStatus,
   type EnrollmentAccessType,
   type PaymentStatus,
+  type PayoutStatus,
   type PricingType,
   type UserRole,
 } from '@/shared/constants/platform';
@@ -18,6 +19,14 @@ export interface PaymentOrderEntity {
   courseSlug: string;
   creatorId: number;
   creatorName: string;
+  creatorRole: UserRole;
+  creatorEmail: string;
+  creatorPhone: string | null;
+  creatorPayoutBankName: string | null;
+  creatorPayoutAccountNumber: string | null;
+  creatorPayoutAccountHolder: string | null;
+  basePriceIdr: number;
+  platformFeeIdr: number;
   amountIdr: number;
   bankName: string;
   bankAccountNumber: string;
@@ -26,9 +35,18 @@ export interface PaymentOrderEntity {
   buyerEmail: string;
   status: PaymentStatus;
   expiresAt: Date | null;
+  paymentProofUrl: string | null;
+  paymentProofNote: string | null;
+  paymentConfirmedAt: Date | null;
   verificationNote: string | null;
   verifiedBy: number | null;
   verifiedAt: Date | null;
+  payoutStatus: PayoutStatus;
+  payoutAmountIdr: number;
+  payoutAt: Date | null;
+  payoutBy: number | null;
+  payoutNote: string | null;
+  payoutProofUrl: string | null;
   createdAt: Date;
   latestEmailLogId: number | null;
   latestEmailDeliveryStatus: EmailDeliveryStatus | null;
@@ -56,6 +74,13 @@ export interface EnrollmentEntity {
 }
 
 export type PaymentOrderFilterStatus = 'ALL' | PaymentStatus;
+export type PaymentOrderScope = 'own' | 'others' | 'all';
+export type PayoutFilterStatus = 'ALL' | 'UNPAID' | 'PAID';
+
+export interface CreatorOptionSummary {
+  id: number;
+  fullName: string;
+}
 
 export interface PaymentOrderStatusCounts {
   ALL: number;
@@ -66,7 +91,9 @@ export interface PaymentOrderStatusCounts {
 }
 
 export interface ListPaymentOrdersRepoInput {
-  creatorId: number | null;
+  actorId: number;
+  scope: PaymentOrderScope;
+  creatorFilterId?: number | null;
   status: PaymentOrderFilterStatus;
   page: number;
   pageSize: number;
@@ -79,11 +106,44 @@ export interface PaginatedPaymentOrdersResult {
   totalItems: number;
   totalPages: number;
   statusFilter: PaymentOrderFilterStatus;
+  scope: PaymentOrderScope;
+  creatorFilterId: number | null;
   counts: PaymentOrderStatusCounts;
+  otherCreatorsPendingCount: number;
+  otherCreatorsTotalCount: number;
+  availableCreators: CreatorOptionSummary[];
+}
+
+export interface PayoutSummaryMetrics {
+  unpaidCount: number;
+  unpaidAmountIdr: number;
+  paidCount: number;
+  paidAmountIdr: number;
+  totalPlatformFeeIdr: number;
+}
+
+export interface ListCreatorPayoutsRepoInput {
+  creatorId: number | null;
+  payoutFilter: PayoutFilterStatus;
+  page: number;
+  pageSize: number;
+}
+
+export interface PaginatedPayoutOrdersResult {
+  items: PaymentOrderEntity[];
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+  payoutFilter: PayoutFilterStatus;
+  creatorFilterId: number | null;
+  summary: PayoutSummaryMetrics;
+  availableCreators: CreatorOptionSummary[];
 }
 
 export interface LearnerCourseSummary {
   enrollmentId: number | null;
+  orderId: number | null;
   courseId: number;
   courseSlug: string;
   courseTitle: string;
@@ -91,6 +151,8 @@ export interface LearnerCourseSummary {
   creatorName: string;
   pricingType: PricingType;
   priceIdr: number;
+  basePriceIdr: number;
+  platformFeeIdr: number;
   accessStatus:
     | 'ENROLLED'
     | 'PENDING_PAYMENT'
@@ -100,6 +162,8 @@ export interface LearnerCourseSummary {
   bankName: string | null;
   bankAccountNumber: string | null;
   bankAccountHolder: string | null;
+  paymentProofSubmitted: boolean;
+  paymentConfirmedAt: Date | null;
   totalLessons: number;
   completedLessons: number;
   progressPercent: number;
@@ -125,6 +189,8 @@ export interface CreatePaymentOrderRepoInput {
   orderCode: string;
   userId: number;
   courseId: number;
+  basePriceIdr: number;
+  platformFeeIdr: number;
   amountIdr: number;
   bankName: string;
   bankAccountNumber: string;
@@ -161,11 +227,27 @@ export interface IEnrollmentRepository {
   listPaymentOrdersPaginated(
     input: ListPaymentOrdersRepoInput
   ): Promise<PaginatedPaymentOrdersResult>;
+  submitPaymentProof(input: {
+    orderId: number;
+    proofUrl: string;
+    proofNote: string | null;
+  }): Promise<PaymentOrderEntity>;
   updatePaymentOrderStatus(input: {
     orderId: number;
     status: PaymentStatus;
     verifiedBy: number;
     verificationNote: string | null;
+    payoutStatus?: PayoutStatus;
+    payoutAmountIdr?: number;
+  }): Promise<PaymentOrderEntity>;
+  listCreatorPayoutsPaginated(
+    input: ListCreatorPayoutsRepoInput
+  ): Promise<PaginatedPayoutOrdersResult>;
+  disburseCreatorPayout(input: {
+    orderId: number;
+    payoutBy: number;
+    payoutNote: string | null;
+    payoutProofUrl: string | null;
   }): Promise<PaymentOrderEntity>;
 
   listLearnerDashboardItems(userId: number): Promise<LearnerCourseSummary[]>;
@@ -186,25 +268,33 @@ export interface IEnrollmentRepository {
 export interface IEmailLogRepository {
   create(input: CreateEmailLogRepoInput): Promise<EmailLogEntity>;
   findById(emailLogId: number): Promise<EmailLogEntity | null>;
-  findLatestByOrderId(paymentOrderId: number): Promise<EmailLogEntity | null>;
+  findLatestByOrderId(paymentOrderId: number, recipientEmail?: string): Promise<EmailLogEntity | null>;
   listByVerifier(creatorId: number | null): Promise<EmailLogEntity[]>;
 }
 
 export function assertCanVerifyPaymentOrder(
-  actorId: number,
+  _actorId: number,
   actorRole: UserRole,
-  courseCreatorId: number
+  _courseCreatorId: number
 ): void {
-  if (
-    (actorRole === USER_ROLES.ADMIN || actorRole === USER_ROLES.CREATOR) &&
-    actorId === courseCreatorId
-  ) {
+  if (actorRole === USER_ROLES.ADMIN) {
     return;
   }
   throw new AppError(
-    'Anda hanya dapat memverifikasi pembayaran untuk pelatihan milik Anda sendiri.',
+    'Hanya Admin yang dapat memverifikasi pembayaran karena transfer peserta masuk ke rekening resmi Admin.',
     403,
     'PAYMENT_VERIFY_FORBIDDEN'
+  );
+}
+
+export function assertCanDisbursePayout(actorRole: UserRole): void {
+  if (actorRole === USER_ROLES.ADMIN) {
+    return;
+  }
+  throw new AppError(
+    'Hanya Admin yang dapat mencatat pencairan dana ke Creator.',
+    403,
+    'PAYOUT_FORBIDDEN'
   );
 }
 

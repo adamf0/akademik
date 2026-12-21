@@ -31,6 +31,7 @@ export interface RegisterUserCommand extends IRequest<AuthSessionResult> {
   email: string;
   password: string;
   registerAsCreator: boolean;
+  acceptedCreatorFeeTerms?: boolean;
   professionLabel?: string;
 }
 
@@ -50,6 +51,14 @@ export class RegisterUserHandler
       );
     }
 
+    if (command.registerAsCreator && command.acceptedCreatorFeeTerms !== true) {
+      throw new AppError(
+        'Anda wajib menyetujui ketentuan biaya aplikasi 10% dan pembayaran terpusat ke rekening Admin sebelum mendaftar sebagai Creator.',
+        400,
+        'CREATOR_FEE_TERMS_REQUIRED'
+      );
+    }
+
     const passwordHash = await hashPassword(command.password);
     // Creator baru langsung aktif membuat pelatihan sesuai kebijakan platform.
     const assignedRole = command.registerAsCreator
@@ -63,6 +72,7 @@ export class RegisterUserHandler
       role: assignedRole,
       professionLabel: command.professionLabel?.trim() || null,
       bio: null,
+      creatorFeeAgreedAt: command.registerAsCreator ? new Date() : null,
     });
 
     const publicUser = toPublicUser(createdUser);
@@ -114,6 +124,7 @@ export class LoginUserHandler
 export interface UpgradeToCreatorCommand extends IRequest<AuthSessionResult> {
   readonly type: typeof AUTH_COMMAND_TYPES.UPGRADE_TO_CREATOR;
   userId: number;
+  acceptedCreatorFeeTerms?: boolean;
 }
 
 export class UpgradeToCreatorHandler
@@ -127,12 +138,20 @@ export class UpgradeToCreatorHandler
       throw new AppError('Akun tidak ditemukan.', 404, 'USER_NOT_FOUND');
     }
 
+    if (existing.role === USER_ROLES.LEARNER && command.acceptedCreatorFeeTerms !== true) {
+      throw new AppError(
+        'Anda wajib menyetujui ketentuan biaya aplikasi 10% dan skema pencairan dana untuk mengaktifkan akun Creator.',
+        400,
+        'CREATOR_FEE_TERMS_REQUIRED'
+      );
+    }
+
     const targetRole =
       existing.role === USER_ROLES.ADMIN ? USER_ROLES.ADMIN : USER_ROLES.CREATOR;
     const updated =
       existing.role === targetRole
         ? existing
-        : await this.userRepository.updateRole(existing.id, targetRole);
+        : await this.userRepository.updateRole(existing.id, targetRole, true);
 
     const publicUser = toPublicUser(updated);
     const sessionToken = createSessionToken({

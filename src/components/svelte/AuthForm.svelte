@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { TERMS_LAST_UPDATED, TERMS_SECTIONS } from '@/shared/constants/termsContent';
+
   interface Props {
     mode: 'login' | 'register';
     defaultRoleCreator?: boolean;
@@ -18,6 +20,7 @@
   let password = $state('');
   let professionLabel = $state('');
   let registerAsCreator = $state(defaultRoleCreator);
+  let acceptedTerms = $state(false);
   let showPassword = $state(false);
   let submitting = $state(false);
   let errorMessage = $state('');
@@ -29,6 +32,8 @@
   let pointerOffset = $state({ x: 0, y: 0 });
   let stageEl: HTMLElement | undefined = $state();
   let mascotBoxEl: SVGSVGElement | undefined = $state();
+  let termsDialogEl: HTMLDialogElement | undefined = $state();
+  let termsPressedOutside = false;
 
   const loginHref = $derived(
     redirectTo ? `/masuk?redirect=${encodeURIComponent(redirectTo)}` : '/masuk'
@@ -89,10 +94,47 @@
       return 'Kata sandi Anda terlindungi dan terenkripsi.';
     }
     if (mode === 'register' && registerAsCreator) {
-      return 'Studio Creator siap dipakai untuk kurikulum video & rekening transfer Anda.';
+      return 'Lengkapi profil & rekening pencairan dalam 2 langkah mudah di Studio Creator.';
     }
     return 'Satu akun untuk video pelatihan terverifikasi, progres modul, dan sertifikat resmi.';
   });
+
+  function openTermsModal() {
+    termsDialogEl?.showModal();
+  }
+
+  function closeTermsModal() {
+    termsDialogEl?.close();
+  }
+
+  function acceptTermsAndClose() {
+    acceptedTerms = true;
+    errorMessage = '';
+    termsDialogEl?.close();
+  }
+
+  function isPointerOutsideDialog(event: PointerEvent, dialog: HTMLDialogElement): boolean {
+    const rect = dialog.getBoundingClientRect();
+    return (
+      event.clientX < rect.left ||
+      event.clientX > rect.right ||
+      event.clientY < rect.top ||
+      event.clientY > rect.bottom
+    );
+  }
+
+  function handleTermsPointerDown(event: PointerEvent) {
+    if (!termsDialogEl || 'closedBy' in HTMLDialogElement.prototype) return;
+    termsPressedOutside = isPointerOutsideDialog(event, termsDialogEl);
+  }
+
+  function handleTermsPointerUp(event: PointerEvent) {
+    if (!termsDialogEl || 'closedBy' in HTMLDialogElement.prototype) return;
+    if (termsPressedOutside && isPointerOutsideDialog(event, termsDialogEl)) {
+      termsDialogEl.close();
+    }
+    termsPressedOutside = false;
+  }
 
   function handlePointerMove(event: PointerEvent) {
     if (!mascotBoxEl) return;
@@ -116,6 +158,13 @@
     submitting = true;
     errorMessage = '';
 
+    if (mode === 'register' && !acceptedTerms) {
+      errorMessage = 'Centang persetujuan ketentuan berlaku terlebih dahulu sebelum mendaftar.';
+      errorShakeKey += 1;
+      submitting = false;
+      return;
+    }
+
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const payload =
@@ -126,6 +175,7 @@
               email,
               password,
               registerAsCreator,
+              acceptedCreatorFeeTerms: registerAsCreator ? acceptedTerms : false,
               professionLabel,
             };
 
@@ -225,7 +275,7 @@
                 />
                 <div>
                   <strong>Creator Pelatihan</strong>
-                  <span>Lengkapi profil &amp; rekening tujuan dalam 2 langkah, lalu terbitkan kelas video Anda.</span>
+                  <span>Lengkapi profil &amp; rekening pencairan dalam 2 langkah, lalu terbitkan kelas video Anda.</span>
                 </div>
               </label>
             </div>
@@ -336,11 +386,36 @@
           </div>
         </div>
 
+        {#if mode === 'register'}
+          <div class="terms-consent-row">
+            <input
+              id="auth-terms-consent"
+              name="acceptedCreatorFeeTerms"
+              type="checkbox"
+              required
+              bind:checked={acceptedTerms}
+            />
+            <span class="terms-consent-text">
+              <label for="auth-terms-consent">Saya memahami dan menyetujui</label>
+              {' '}
+              <button
+                type="button"
+                class="terms-trigger-btn"
+                onclick={openTermsModal}
+              >ketentuan berlaku</button>
+            </span>
+          </div>
+        {/if}
+
         <button
           type="submit"
           class="stage-submit-btn"
-          disabled={submitting}
-          onpointerenter={() => (hoverSubmit = true)}
+          disabled={submitting || (mode === 'register' && !acceptedTerms)}
+          onpointerenter={() => {
+            if (!submitting && (mode !== 'register' || acceptedTerms)) {
+              hoverSubmit = true;
+            }
+          }}
           onpointerleave={() => (hoverSubmit = false)}
         >
           {#if submitting}
@@ -760,6 +835,67 @@
   </div>
 </section>
 
+{#if mode === 'register'}
+  <dialog
+    bind:this={termsDialogEl}
+    class="terms-dialog"
+    aria-labelledby="terms-modal-title"
+    {...({ closedby: 'any' } as Record<string, string>)}
+    onpointerdown={handleTermsPointerDown}
+    onpointerup={handleTermsPointerUp}
+  >
+    <div class="terms-dialog-header">
+      <div>
+        <p class="mono terms-dialog-kicker">Ketentuan Layanan</p>
+        <h1 id="terms-modal-title" class="terms-dialog-title">Syarat &amp; Ketentuan Cendekia</h1>
+        <p class="terms-dialog-meta">Terakhir diperbarui {TERMS_LAST_UPDATED}</p>
+      </div>
+      <button
+        type="button"
+        class="terms-close-btn"
+        aria-label="Tutup jendela syarat dan ketentuan"
+        autofocus
+        onclick={closeTermsModal}
+      >
+        Tutup
+      </button>
+    </div>
+
+    <div class="terms-dialog-body">
+      {#each TERMS_SECTIONS as section (section.id)}
+        <article
+          class="terms-article"
+          class:terms-article--highlight={registerAsCreator && Boolean(section.highlightForCreator)}
+        >
+          <h2>{section.heading}</h2>
+          {#each section.paragraphs as paragraph}
+            <p>{paragraph}</p>
+          {/each}
+        </article>
+      {/each}
+    </div>
+
+    <div class="terms-dialog-footer">
+      <a
+        href="/syarat-ketentuan"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="terms-fullpage-link"
+      >
+        Buka halaman lengkap
+      </a>
+      <div class="terms-footer-actions">
+        <button type="button" class="btn btn-secondary btn-sm" onclick={closeTermsModal}>
+          Tutup
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" onclick={acceptTermsAndClose}>
+          Saya Setuju &amp; Tutup
+        </button>
+      </div>
+    </div>
+  </dialog>
+{/if}
+
 <style>
   .auth-split-stage {
     display: grid;
@@ -1029,7 +1165,9 @@
   }
 
   .stage-submit-btn:disabled {
-    opacity: 0.65;
+    background-color: #1f3938;
+    color: #9ab2ae;
+    border: 1px solid #355453;
     cursor: not-allowed;
   }
 
@@ -1270,5 +1408,201 @@
     .demo-buttons {
       grid-template-columns: 1fr;
     }
+  }
+
+  .terms-consent-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.6rem;
+    margin-block-start: 0.15rem;
+    font-size: 0.84rem;
+    line-height: 1.5;
+    color: #e4efec;
+  }
+
+  .terms-consent-row input[type='checkbox'] {
+    width: 1.15rem;
+    height: 1.15rem;
+    margin-block-start: 0.16rem;
+    flex-shrink: 0;
+    accent-color: #f0c36d;
+    cursor: pointer;
+  }
+
+  .terms-consent-text {
+    color: #e4efec;
+  }
+
+  .terms-consent-text label {
+    cursor: pointer;
+  }
+
+  .terms-trigger-btn {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #f0c36d;
+    font: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .terms-trigger-btn:hover {
+    color: #f7f4ee;
+  }
+
+  .terms-trigger-btn:focus-visible {
+    outline: 2px solid #f0c36d;
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+
+  .terms-dialog {
+    width: min(680px, calc(100vw - 2rem));
+    max-height: min(86svh, 760px);
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    background-color: var(--surface-paper);
+    color: var(--ink-primary);
+    box-shadow: 0 28px 64px -24px rgba(7, 26, 27, 0.55);
+    margin: auto;
+  }
+
+  .terms-dialog[open] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .terms-dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  .terms-dialog::backdrop {
+    background-color: rgba(7, 26, 27, 0.62);
+    backdrop-filter: blur(2px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  .terms-dialog-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 1.25rem 1.4rem;
+    background-color: var(--surface-parchment);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .terms-dialog-kicker {
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent-terracotta);
+    font-weight: 600;
+    margin: 0 0 0.25rem;
+  }
+
+  .terms-dialog-title {
+    font-family: var(--font-display);
+    font-size: 1.35rem;
+    line-height: 1.2;
+    color: var(--ink-primary);
+    margin: 0;
+  }
+
+  .terms-dialog-meta {
+    margin: 0.25rem 0 0;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+  }
+
+  .terms-close-btn {
+    min-height: 44px;
+    padding: 0.45rem 0.9rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background-color: var(--surface-white);
+    color: var(--ink-primary);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .terms-close-btn:hover {
+    border-color: var(--surface-teal);
+    color: var(--surface-teal);
+  }
+
+  .terms-dialog-body {
+    padding: 1.25rem 1.4rem;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+
+  .terms-article {
+    padding: 0.9rem 1rem;
+    border-radius: var(--radius-md);
+    background-color: var(--surface-white);
+    border: 1px solid var(--border-hairline);
+  }
+
+  .terms-article--highlight {
+    border-color: var(--surface-teal);
+    border-inline-start-width: 4px;
+    background-color: var(--surface-canvas);
+  }
+
+  .terms-article h2 {
+    font-family: var(--font-display);
+    font-size: 1.05rem;
+    line-height: 1.3;
+    color: var(--ink-primary);
+    margin: 0 0 0.45rem;
+  }
+
+  .terms-article p {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    color: var(--ink-secondary);
+  }
+
+  .terms-article p + p {
+    margin-block-start: 0.6rem;
+  }
+
+  .terms-dialog-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 1rem 1.4rem;
+    background-color: var(--surface-parchment);
+    border-block-start: 1px solid var(--border-hairline);
+  }
+
+  .terms-fullpage-link {
+    font-size: var(--text-xs);
+    font-weight: 700;
+    color: var(--surface-teal);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .terms-footer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
   }
 </style>

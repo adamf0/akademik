@@ -10,6 +10,7 @@ import {
 } from '@/modules/auth/application/AuthCommands';
 import {
   AUTH_QUERY_TYPES,
+  GetPlatformContactHandler,
   GetUserByIdHandler,
 } from '@/modules/auth/application/AuthQueries';
 
@@ -40,5 +41,9 @@ export function registerAuthModule(mediator: Mediator, db: Pool): void {
   mediator.registerHandler(
     AUTH_QUERY_TYPES.GET_USER_BY_ID,
     new GetUserByIdHandler(userRepository)
+  );
+  mediator.registerHandler(
+    AUTH_QUERY_TYPES.GET_PLATFORM_CONTACT,
+    new GetPlatformContactHandler(userRepository)
   );
 }

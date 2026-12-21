@@ -32,6 +32,11 @@ export default defineConfig({
     mode: 'standalone',
   }),
   integrations: [svelte()],
+  vite: {
+    optimizeDeps: {
+      include: ['ckeditor5', 'ckeditor5/translations/id.js', 'dompurify'],
+    },
+  },
   security: {
     checkOrigin: true,
     allowedDomains,

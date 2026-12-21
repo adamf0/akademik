@@ -16,10 +16,22 @@ import {
 } from '@/presentation/httpHelpers';
 
 const updateCourseSchema = z.object({
-  title: z.string().trim().min(5).max(200),
-  subtitle: z.string().trim().min(10).max(320),
-  description: z.string().trim().min(20).max(5000),
-  levelLabel: z.string().trim().min(2).max(60),
+  title: z
+    .string()
+    .trim()
+    .min(5, 'Judul pelatihan minimal 5 karakter.')
+    .max(200, 'Judul pelatihan maksimal 200 karakter.'),
+  subtitle: z
+    .string()
+    .trim()
+    .min(10, 'Ringkasan singkat minimal 10 karakter.')
+    .max(320, 'Ringkasan singkat maksimal 320 karakter.'),
+  description: z
+    .string()
+    .trim()
+    .min(20, 'Deskripsi lengkap pelatihan minimal 20 karakter.')
+    .max(5000, 'Deskripsi lengkap pelatihan maksimal 5.000 karakter.'),
+  levelLabel: z.string().trim().min(2, 'Tingkat pelatihan wajib dipilih.').max(60),
   thumbnailUrl: z.string().trim().max(500).default(''),
   pricingType: z.enum([PRICING_TYPES.FREE, PRICING_TYPES.PAID]),
   priceIdr: z.coerce.number().int().min(0).default(0),

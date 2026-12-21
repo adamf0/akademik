@@ -1,3 +1,5 @@
+import { PLATFORM_FEE_PERCENT } from '@/shared/constants/platform';
+
 function randomHexToken(byteCount: number): string {
   const bytes = new Uint8Array(byteCount);
   globalThis.crypto.getRandomValues(bytes);
@@ -6,15 +8,21 @@ function randomHexToken(byteCount: number): string {
     .toUpperCase();
 }
 
-export function formatRupiah(amountIdr: number): string {
-  if (!Number.isFinite(amountIdr) || amountIdr <= 0) {
+const IDR_CURRENCY_FORMATTER = new Intl.NumberFormat('id-ID', {
+  style: 'currency',
+  currency: 'IDR',
+  maximumFractionDigits: 0,
+});
+
+export function formatRupiah(
+  amountIdr: number,
+  options?: { freeOnZero?: boolean }
+): string {
+  const safe = Number.isFinite(amountIdr) && amountIdr > 0 ? amountIdr : 0;
+  if (safe === 0 && options?.freeOnZero !== false) {
     return 'Gratis';
   }
-  return new Intl.NumberFormat('id-ID', {
-    style: 'currency',
-    currency: 'IDR',
-    maximumFractionDigits: 0,
-  }).format(amountIdr);
+  return IDR_CURRENCY_FORMATTER.format(safe);
 }
 
 export function formatRupiahInput(amountIdr: number): string {
@@ -513,4 +521,59 @@ export function buildPaginationPages(
   if (end < totalPages - 1) pages.push('ellipsis');
   pages.push(totalPages);
   return pages;
+}
+
+export interface PaymentBreakdown {
+  basePriceIdr: number;
+  platformFeePercent: number;
+  platformFeeIdr: number;
+  totalPayableIdr: number;
+}
+
+export function calculatePaymentBreakdown(
+  basePriceIdr: number,
+  feePercent = PLATFORM_FEE_PERCENT
+): PaymentBreakdown {
+  const safeBase = Number.isFinite(basePriceIdr) && basePriceIdr > 0 ? Math.round(basePriceIdr) : 0;
+  if (safeBase === 0) {
+    return {
+      basePriceIdr: 0,
+      platformFeePercent: 0,
+      platformFeeIdr: 0,
+      totalPayableIdr: 0,
+    };
+  }
+  const safePercent = Number.isFinite(feePercent) && feePercent > 0 ? feePercent : 0;
+  const platformFeeIdr = Math.round((safeBase * safePercent) / 100);
+  return {
+    basePriceIdr: safeBase,
+    platformFeePercent: safePercent,
+    platformFeeIdr,
+    totalPayableIdr: safeBase + platformFeeIdr,
+  };
+}
+
+export function normalizeWhatsAppDigits(phoneNumber: string | null | undefined): string | null {
+  if (!phoneNumber) return null;
+  const digits = phoneNumber.replace(/\D/g, '');
+  if (digits.length < 9 || digits.length > 16) return null;
+  if (digits.startsWith('0')) {
+    return `62${digits.slice(1)}`;
+  }
+  if (digits.startsWith('8')) {
+    return `62${digits}`;
+  }
+  return digits;
+}
+
+export function buildWhatsAppUrl(
+  phoneNumber: string | null | undefined,
+  message: string
+): string | null {
+  const normalized = normalizeWhatsAppDigits(phoneNumber);
+  if (!normalized) return null;
+  const text = message.trim();
+  return text
+    ? `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`
+    : `https://wa.me/${normalized}`;
 }

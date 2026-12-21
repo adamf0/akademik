@@ -14,11 +14,13 @@ import {
   PRICING_TYPES,
 } from '@/shared/constants/platform';
 import { formatDurationSeconds } from '@/shared/utils/formatters';
+import { lessonSummaryToPlainText } from '@/shared/utils/sanitizeLessonHtml';
 
 const slug = Astro.params.slug || '';
 const user = Astro.locals.user;
 
-const state = await getMediator().query<ClassroomStateResult | null>({
+const mediator = getMediator();
+const state = await mediator.query<ClassroomStateResult | null>({
   type: ENROLLMENT_QUERY_TYPES.GET_CLASSROOM_STATE,
   courseSlug: slug,
   userId: user?.userId ?? null,
@@ -106,8 +108,24 @@ const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
           isLoggedIn={Boolean(user)}
           buyerEmail={user?.email ?? null}
           isEnrolled={isEnrolled}
-          pendingOrderCode={pendingOrder?.orderCode ?? null}
-          pendingOrderId={pendingOrder?.id ?? null}
+          pendingOrder={pendingOrder
+            ? {
+                id: pendingOrder.id,
+                orderCode: pendingOrder.orderCode,
+                basePriceIdr: pendingOrder.basePriceIdr,
+                platformFeeIdr: pendingOrder.platformFeeIdr,
+                amountIdr: pendingOrder.amountIdr,
+                bankName: pendingOrder.bankName,
+                bankAccountNumber: pendingOrder.bankAccountNumber,
+                bankAccountHolder: pendingOrder.bankAccountHolder,
+                buyerEmail: pendingOrder.buyerEmail,
+                paymentProofSubmitted: Boolean(pendingOrder.paymentProofUrl),
+                paymentProofNote: pendingOrder.paymentProofNote,
+                paymentConfirmedAt: pendingOrder.paymentConfirmedAt
+                  ? pendingOrder.paymentConfirmedAt.toISOString()
+                  : null,
+              }
+            : null}
         />
       </aside>
     </div>
@@ -159,6 +177,7 @@ const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
                         isEnrolled,
                         isOwnerOrAdmin,
                       });
+                      const summaryPreview = lessonSummaryToPlainText(lesson.summary, 200);
                       return (
                         <li class="lesson-row">
                           <div class="lesson-info">
@@ -175,7 +194,7 @@ const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
                                   <span class="status-tag status-tag--free">Gratis Preview</span>
                                 )}
                               </div>
-                              {lesson.summary && <p class="lesson-summary">{lesson.summary}</p>}
+                              {summaryPreview && <p class="lesson-summary">{summaryPreview}</p>}
                             </div>
                           </div>
 

@@ -7,6 +7,7 @@ import {
 import type {
   PaginatedPaymentOrdersResult,
   PaymentOrderFilterStatus,
+  PaymentOrderScope,
 } from '@/modules/enrollment/domain/Enrollment';
 import {
   PAYMENT_ORDERS_PAGE_SIZE,
@@ -26,6 +27,8 @@ const VALID_STATUS_FILTERS = new Set<string>([
   PAYMENT_STATUSES.CANCELLED,
 ]);
 
+const VALID_SCOPES = new Set<string>(['own', 'others', 'all']);
+
 export const GET: APIRoute = async ({ locals, url }) => {
   try {
     const user = requireAuthUser(locals.user);
@@ -33,6 +36,15 @@ export const GET: APIRoute = async ({ locals, url }) => {
     const status: PaymentOrderFilterStatus = VALID_STATUS_FILTERS.has(rawStatus)
       ? (rawStatus as PaymentOrderFilterStatus)
       : 'ALL';
+
+    const rawScope = (url.searchParams.get('scope') || 'own').toLowerCase();
+    const scope: PaymentOrderScope = VALID_SCOPES.has(rawScope)
+      ? (rawScope as PaymentOrderScope)
+      : 'own';
+
+    const parsedCreatorId = Number.parseInt(url.searchParams.get('creatorId') || '', 10);
+    const creatorFilterId =
+      Number.isInteger(parsedCreatorId) && parsedCreatorId > 0 ? parsedCreatorId : null;
 
     const parsedPage = Number.parseInt(url.searchParams.get('page') || '1', 10);
     const page = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
@@ -50,6 +62,8 @@ export const GET: APIRoute = async ({ locals, url }) => {
       type: ENROLLMENT_QUERY_TYPES.LIST_PAYMENT_ORDERS,
       actorId: user.userId,
       actorRole: user.role,
+      scope,
+      creatorFilterId,
       status,
       page,
       pageSize,

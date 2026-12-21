@@ -124,10 +124,10 @@ function extractCourseBank(row: CourseRow): BankAccountConfig | null {
 
 function mapCourseSummary(
   row: CourseRow,
-  creatorBanks: BankAccountConfig[]
+  platformBanks: BankAccountConfig[]
 ): CourseSummary {
-  const courseBank = extractCourseBank(row);
-  const effectiveBankAccounts = resolveTransferBankAccounts(courseBank, creatorBanks);
+  // All buyer payments settle into centralized Admin/platform bank accounts.
+  const effectiveBankAccounts = resolveTransferBankAccounts(null, platformBanks);
   return {
     id: Number(row.id),
     creatorId: Number(row.creator_id),
@@ -176,6 +176,17 @@ export class MysqlCourseRepository implements ICourseRepository {
        WHERE user_id = ?
        ORDER BY is_primary DESC, id ASC`,
       [userId]
+    );
+    return rows.map(mapBankAccountRow);
+  }
+
+  async listPlatformBankAccounts(): Promise<CreatorBankAccountEntity[]> {
+    const [rows] = await this.db.query<BankAccountRow[]>(
+      `SELECT cba.id, cba.user_id, cba.bank_name, cba.account_number, cba.account_holder_name, cba.is_primary, cba.created_at
+       FROM creator_bank_accounts cba
+       INNER JOIN users u ON u.id = cba.user_id
+       WHERE u.role = 'ADMIN'
+       ORDER BY u.id ASC, cba.is_primary DESC, cba.id ASC`
     );
     return rows.map(mapBankAccountRow);
   }
@@ -363,12 +374,8 @@ export class MysqlCourseRepository implements ICourseRepository {
       ORDER BY c.created_at DESC, c.id DESC`;
 
     const [rows] = await this.db.query<CourseRow[]>(sql, params);
-    const banksByCreator = await this.loadBankAccountsByCreatorIds(
-      rows.map((row) => Number(row.creator_id))
-    );
-    return rows.map((row) =>
-      mapCourseSummary(row, banksByCreator.get(Number(row.creator_id)) ?? [])
-    );
+    const platformBanks = await this.listPlatformBankAccounts();
+    return rows.map((row) => mapCourseSummary(row, platformBanks));
   }
 
   async listCoursesByCreator(creatorId: number | null): Promise<CourseDetail[]> {
@@ -377,16 +384,16 @@ export class MysqlCourseRepository implements ICourseRepository {
         ? `${COURSE_BASE_SELECT} WHERE c.deleted_at IS NULL ORDER BY c.created_at DESC, c.id DESC`
         : `${COURSE_BASE_SELECT} WHERE c.creator_id = ? AND c.deleted_at IS NULL ORDER BY c.created_at DESC, c.id DESC`;
     const params = creatorId === null ? [] : [creatorId];
-    const [rows] = await this.db.query<CourseRow[]>(sql, params);
-    const banksByCreator = await this.loadBankAccountsByCreatorIds(
-      rows.map((row) => Number(row.creator_id))
-    );
+    const [[rows], platformBanks] = await Promise.all([
+      this.db.query<CourseRow[]>(sql, params),
+      this.listPlatformBankAccounts(),
+    ]);
 
     const details: CourseDetail[] = [];
     for (const row of rows) {
       const modules = await this.loadModulesWithLessons(Number(row.id));
       details.push({
-        ...mapCourseSummary(row, banksByCreator.get(Number(row.creator_id)) ?? []),
+        ...mapCourseSummary(row, platformBanks),
         description: row.description,
         courseBankAccount: extractCourseBank(row),
         modules,
@@ -404,12 +411,12 @@ export class MysqlCourseRepository implements ICourseRepository {
       return null;
     }
     const row = rows[0];
-    const [modules, creatorBanks] = await Promise.all([
+    const [modules, platformBanks] = await Promise.all([
       this.loadModulesWithLessons(Number(row.id)),
-      this.listCreatorBankAccounts(Number(row.creator_id)),
+      this.listPlatformBankAccounts(),
     ]);
     return {
-      ...mapCourseSummary(row, creatorBanks),
+      ...mapCourseSummary(row, platformBanks),
       description: row.description,
       courseBankAccount: extractCourseBank(row),
       modules,
@@ -425,12 +432,12 @@ export class MysqlCourseRepository implements ICourseRepository {
       return null;
     }
     const row = rows[0];
-    const [modules, creatorBanks] = await Promise.all([
+    const [modules, platformBanks] = await Promise.all([
       this.loadModulesWithLessons(Number(row.id)),
-      this.listCreatorBankAccounts(Number(row.creator_id)),
+      this.listPlatformBankAccounts(),
     ]);
     return {
-      ...mapCourseSummary(row, creatorBanks),
+      ...mapCourseSummary(row, platformBanks),
       description: row.description,
       courseBankAccount: extractCourseBank(row),
       modules,
@@ -679,33 +686,6 @@ export class MysqlCourseRepository implements ICourseRepository {
       [lessonId]
     );
     return rows.length > 0 ? mapLessonRow(rows[0]) : null;
-  }
-
-  private async loadBankAccountsByCreatorIds(
-    rawIds: number[]
-  ): Promise<Map<number, CreatorBankAccountEntity[]>> {
-    const uniqueIds = Array.from(new Set(rawIds));
-    const map = new Map<number, CreatorBankAccountEntity[]>();
-    if (uniqueIds.length === 0) {
-      return map;
-    }
-
-    const placeholders = uniqueIds.map(() => '?').join(',');
-    const [rows] = await this.db.query<BankAccountRow[]>(
-      `SELECT id, user_id, bank_name, account_number, account_holder_name, is_primary, created_at
-       FROM creator_bank_accounts
-       WHERE user_id IN (${placeholders})
-       ORDER BY is_primary DESC, id ASC`,
-      uniqueIds
-    );
-
-    for (const row of rows) {
-      const entity = mapBankAccountRow(row);
-      const list = map.get(entity.userId) ?? [];
-      list.push(entity);
-      map.set(entity.userId, list);
-    }
-    return map;
   }
 
   private async loadModulesWithLessons(courseId: number): Promise<CourseModuleEntity[]> {

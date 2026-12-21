@@ -1,4 +1,5 @@
 import type { APIRoute } from 'astro';
+import { z } from 'zod';
 import { getMediator } from '@/mediator/bootstrap';
 import {
   AUTH_COMMAND_TYPES,
@@ -12,12 +13,19 @@ import {
   requireAuthUser,
 } from '@/presentation/httpHelpers';
 
-export const POST: APIRoute = async ({ locals, url }) => {
+const upgradeSchema = z.object({
+  acceptedCreatorFeeTerms: z.boolean().optional(),
+});
+
+export const POST: APIRoute = async ({ locals, request, url }) => {
   try {
     const sessionUser = requireAuthUser(locals.user);
+    const rawText = await request.text();
+    const parsed = rawText ? upgradeSchema.parse(JSON.parse(rawText)) : {};
     const result = await getMediator().send<AuthSessionResult>({
       type: AUTH_COMMAND_TYPES.UPGRADE_TO_CREATOR,
       userId: sessionUser.userId,
+      acceptedCreatorFeeTerms: parsed.acceptedCreatorFeeTerms,
     } satisfies UpgradeToCreatorCommand);
 
     return jsonResponse(

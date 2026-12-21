@@ -1,8 +1,33 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from '@/components/icons/Icon.svelte';
-  import { PRICING_TYPES, type PricingType } from '@/shared/constants/platform';
-  import { formatRupiah } from '@/shared/utils/formatters';
+  import {
+    PLATFORM_FEE_PERCENT,
+    PLATFORM_SUPPORT_EMAIL,
+    PRICING_TYPES,
+    type PricingType,
+  } from '@/shared/constants/platform';
+  import {
+    calculatePaymentBreakdown,
+    formatDateTimeIndonesia,
+    formatRupiah,
+  } from '@/shared/utils/formatters';
   import type { BankAccountConfig } from '@/modules/course/domain/Course';
+
+  interface OrderSnapshot {
+    id: number;
+    orderCode: string;
+    basePriceIdr: number;
+    platformFeeIdr: number;
+    amountIdr: number;
+    bankName: string;
+    bankAccountNumber: string;
+    bankAccountHolder: string;
+    buyerEmail: string;
+    paymentProofSubmitted: boolean;
+    paymentProofNote: string | null;
+    paymentConfirmedAt: string | null;
+  }
 
   interface Props {
     courseId: number;
@@ -15,8 +40,7 @@
     isLoggedIn: boolean;
     buyerEmail: string | null;
     isEnrolled: boolean;
-    pendingOrderCode: string | null;
-    pendingOrderId: number | null;
+    pendingOrder: OrderSnapshot | null;
   }
 
   let {
@@ -30,9 +54,10 @@
     isLoggedIn,
     buyerEmail,
     isEnrolled,
-    pendingOrderCode,
-    pendingOrderId,
+    pendingOrder,
   }: Props = $props();
+
+  const pricing = $derived(calculatePaymentBreakdown(priceIdr));
 
   let selectedBankNumber = $state<string>(bankAccounts[0]?.accountNumber || '');
   const activeBankAccount = $derived(
@@ -46,19 +71,24 @@
   let errorMessage = $state('');
   let copied = $state(false);
 
-  let createdOrder = $state<{
-    id: number;
-    orderCode: string;
-    amountIdr: number;
-    bankName: string;
-    bankAccountNumber: string;
-    bankAccountHolder: string;
-    buyerEmail: string;
-  } | null>(null);
-
+  let activeOrder = $state<OrderSnapshot | null>(pendingOrder);
   let invoiceHtml = $state<string>('');
   let emailDeliveryStatus = $state<string>('');
   let showEmailPreview = $state(false);
+
+  // Payment confirmation proof upload state
+  let proofFile = $state<File | null>(null);
+  let proofNote = $state(pendingOrder?.paymentProofNote || '');
+  let uploadingProof = $state(false);
+  let proofFeedback = $state('');
+  let proofError = $state('');
+  let proofInputEl = $state<HTMLInputElement | null>(null);
+
+  onMount(() => {
+    if (typeof window !== 'undefined' && window.location.hash === '#konfirmasi' && activeOrder) {
+      openOrderConfirmationDialog(false);
+    }
+  });
 
   function openCheckoutModal() {
     if (!isLoggedIn) {
@@ -66,6 +96,8 @@
       return;
     }
     errorMessage = '';
+    proofError = '';
+    proofFeedback = '';
     dialogEl?.showModal();
   }
 
@@ -104,6 +136,8 @@
   async function handlePaidCheckout() {
     submitting = true;
     errorMessage = '';
+    proofError = '';
+    proofFeedback = '';
     try {
       const res = await fetch('/api/orders', {
         method: 'POST',
@@ -123,7 +157,20 @@
         return;
       }
 
-      createdOrder = data.order;
+      activeOrder = {
+        id: data.order.id,
+        orderCode: data.order.orderCode,
+        basePriceIdr: data.order.basePriceIdr,
+        platformFeeIdr: data.order.platformFeeIdr,
+        amountIdr: data.order.amountIdr,
+        bankName: data.order.bankName,
+        bankAccountNumber: data.order.bankAccountNumber,
+        bankAccountHolder: data.order.bankAccountHolder,
+        buyerEmail: data.order.buyerEmail,
+        paymentProofSubmitted: Boolean(data.order.paymentProofUrl),
+        paymentProofNote: data.order.paymentProofNote ?? null,
+        paymentConfirmedAt: data.order.paymentConfirmedAt ?? null,
+      };
       invoiceHtml = data.emailLog?.htmlBody || '';
       emailDeliveryStatus = data.emailLog?.deliveryStatus || 'PREVIEW_ONLY';
       showEmailPreview = false;
@@ -134,32 +181,81 @@
     }
   }
 
-  async function openExistingPendingEmail() {
-    if (!pendingOrderId) return;
+  async function openOrderConfirmationDialog(openPreviewByDefault: boolean) {
+    if (!activeOrder) return;
     errorMessage = '';
+    proofError = '';
+    proofFeedback = '';
+    showEmailPreview = openPreviewByDefault;
     dialogEl?.showModal();
-    submitting = true;
-    try {
-      const res = await fetch(`/api/orders/${pendingOrderId}/email`);
-      const data = await res.json();
-      if (res.ok && data.emailLog) {
-        invoiceHtml = data.emailLog.htmlBody;
-        emailDeliveryStatus = data.emailLog.deliveryStatus;
-        if (activeBankAccount) {
-          createdOrder = {
-            id: pendingOrderId,
-            orderCode: pendingOrderCode || '',
-            amountIdr: priceIdr,
-            bankName: activeBankAccount.bankName,
-            bankAccountNumber: activeBankAccount.accountNumber,
-            bankAccountHolder: activeBankAccount.accountHolderName,
-            buyerEmail: buyerEmail || '',
-          };
+
+    if (!invoiceHtml) {
+      submitting = true;
+      try {
+        const res = await fetch(`/api/orders/${activeOrder.id}/email`);
+        const data = await res.json();
+        if (res.ok && data.emailLog) {
+          invoiceHtml = data.emailLog.htmlBody;
+          emailDeliveryStatus = data.emailLog.deliveryStatus;
         }
-        showEmailPreview = true;
+      } finally {
+        submitting = false;
       }
+    }
+  }
+
+  function handleProofFileChange(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    proofFile = input.files?.[0] ?? null;
+    proofError = '';
+  }
+
+  async function handleProofUpload(event: SubmitEvent) {
+    event.preventDefault();
+    if (!activeOrder) return;
+    if (!proofFile) {
+      proofError = 'Pilih file bukti transfer (JPG, PNG, WebP, atau PDF) terlebih dahulu.';
+      return;
+    }
+
+    uploadingProof = true;
+    proofError = '';
+    proofFeedback = '';
+
+    try {
+      const formData = new FormData();
+      formData.append('proof', proofFile);
+      if (proofNote.trim()) {
+        formData.append('note', proofNote.trim());
+      }
+
+      const res = await fetch(`/api/orders/${activeOrder.id}/confirm-proof`, {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal mengunggah bukti transfer.');
+      }
+
+      const wasUpdated = activeOrder.paymentProofSubmitted;
+      activeOrder = {
+        ...activeOrder,
+        paymentProofSubmitted: true,
+        paymentProofNote: data.order.paymentProofNote ?? null,
+        paymentConfirmedAt: data.order.paymentConfirmedAt ?? new Date().toISOString(),
+      };
+      proofFile = null;
+      if (proofInputEl) {
+        proofInputEl.value = '';
+      }
+      proofFeedback = wasUpdated
+        ? `Bukti transfer berhasil diperbarui dan email pemberitahuan telah dikirim ke ${PLATFORM_SUPPORT_EMAIL}. Admin akan memeriksa mutasi rekening Anda.`
+        : `Bukti transfer berhasil dikirim dan email pemberitahuan telah dikirim ke ${PLATFORM_SUPPORT_EMAIL}. Admin akan memeriksa mutasi rekening dan mengaktifkan akses kelas Anda.`;
+    } catch (err) {
+      proofError = err instanceof Error ? err.message : 'Gagal mengirim bukti transfer.';
     } finally {
-      submitting = false;
+      uploadingProof = false;
     }
   }
 
@@ -176,12 +272,31 @@
   }
 </script>
 
-<div class="checkout-card">
+<div id="konfirmasi" class="checkout-card">
   <div class="checkout-price-row">
     <span class="price-kicker">Biaya Pelatihan</span>
     <span class="price-amount mono" class:price-amount--free={pricingType === PRICING_TYPES.FREE}>
-      {formatRupiah(priceIdr)}
+      {pricingType === PRICING_TYPES.FREE
+        ? 'Gratis'
+        : formatRupiah(pricing.totalPayableIdr)}
     </span>
+
+    {#if pricingType === PRICING_TYPES.PAID}
+      <dl class="fee-breakdown">
+        <div>
+          <dt>Harga Pelatihan</dt>
+          <dd class="mono">{formatRupiah(pricing.basePriceIdr)}</dd>
+        </div>
+        <div>
+          <dt>Biaya Aplikasi ({PLATFORM_FEE_PERCENT}%)</dt>
+          <dd class="mono">{formatRupiah(pricing.platformFeeIdr)}</dd>
+        </div>
+        <div class="fee-breakdown-total">
+          <dt>Total Dibayar Peserta</dt>
+          <dd class="mono">{formatRupiah(pricing.totalPayableIdr)}</dd>
+        </div>
+      </dl>
+    {/if}
   </div>
 
   {#if isEnrolled}
@@ -209,16 +324,48 @@
       {submitting ? 'Mengaktifkan akses...' : 'Daftar & Mulai Belajar Gratis'}
     </button>
   {:else}
-    {#if pendingOrderCode}
-      <div class="alert alert-info">
-        <strong>Pesanan {pendingOrderCode}</strong> sedang menunggu verifikasi manual dari pemilik kelas.
+    {#if activeOrder}
+      <div class={`alert ${activeOrder.paymentProofSubmitted ? 'alert-success' : 'alert-info'}`}>
+        <strong>Pesanan {activeOrder.orderCode}</strong>
+        {#if activeOrder.paymentProofSubmitted}
+          sudah dilengkapi bukti transfer ({activeOrder.paymentConfirmedAt
+            ? formatDateTimeIndonesia(activeOrder.paymentConfirmedAt)
+            : 'baru saja'}) dan sedang menunggu verifikasi Admin.
+        {:else}
+          sebesar <strong class="mono">{formatRupiah(activeOrder.amountIdr)}</strong> menunggu transfer ke rekening resmi Admin. Unggah bukti transfer agar Admin segera memverifikasi.
+        {/if}
       </div>
+
       <div class="pending-actions">
-        <button type="button" class="btn btn-accent full-btn" onclick={openExistingPendingEmail}>
-          <Icon name="invoice-mail" size={18} />
-          Lihat Instruksi Transfer & Email
+        <button
+          type="button"
+          class="btn btn-accent full-btn"
+          onclick={() => openOrderConfirmationDialog(false)}
+        >
+          <Icon name="upload-video" size={18} />
+          {activeOrder.paymentProofSubmitted
+            ? 'Lihat / Ganti Bukti Transfer'
+            : 'Konfirmasi & Unggah Bukti Transfer'}
         </button>
-        <a href="/belajar" class="btn btn-secondary full-btn">Cek Status di Pelatihan Saya</a>
+
+        <button
+          type="button"
+          class="btn btn-secondary full-btn"
+          onclick={() => openOrderConfirmationDialog(true)}
+        >
+          <Icon name="invoice-mail" size={18} />
+          Lihat Instruksi Transfer &amp; Email
+        </button>
+
+        <p class="admin-contact-hint">
+          Butuh bantuan verifikasi? Hubungi email
+          <a
+            href={`mailto:${PLATFORM_SUPPORT_EMAIL}?subject=${encodeURIComponent(`Konfirmasi Pembayaran ${activeOrder.orderCode}`)}`}
+            class="contact-mail-link mono"
+          >
+            {PLATFORM_SUPPORT_EMAIL}
+          </a>
+        </p>
       </div>
     {:else}
       {#if bankAccounts.length > 0}
@@ -227,8 +374,8 @@
             <Icon name="bank-ledger" size={17} />
             <span>
               {bankAccounts.length > 1
-                ? `${bankAccounts.length} Pilihan Rekening Transfer`
-                : 'Transfer Bank Terkonfigurasi'}
+                ? `${bankAccounts.length} Pilihan Rekening Resmi Admin`
+                : 'Transfer ke Rekening Resmi Admin'}
             </span>
           </div>
           {#if bankAccounts.length > 1}
@@ -241,18 +388,23 @@
             </p>
           {/if}
           <p class="bank-caption">
-            Saat klik bayar, sistem mengirim email tagihan resmi berisi detail produk dan nomor rekening tujuan transfer pilihan Anda.
+            Transfer masuk ke rekening resmi Admin dan diverifikasi langsung oleh Admin. Setelah bayar, Anda dapat langsung mengunggah bukti transfer di halaman ini.
           </p>
+        </div>
+      {:else}
+        <div class="alert alert-error" role="alert">
+          Rekening resmi Admin belum dikonfigurasi. Silakan hubungi Admin platform.
         </div>
       {/if}
 
       <button
         type="button"
         class="btn btn-accent full-btn"
+        disabled={bankAccounts.length === 0}
         onclick={openCheckoutModal}
       >
         <Icon name="invoice-mail" size={18} />
-        Bayar {formatRupiah(priceIdr)} & Terima Email Tagihan
+        Beli Pelatihan
       </button>
     {/if}
   {/if}
@@ -263,7 +415,7 @@
       <span>
         {pricingType === PRICING_TYPES.FREE
           ? 'Akses langsung seluruh video modul tanpa biaya'
-          : 'Akses seluruh video modul setelah verifikasi pembayaran'}
+          : 'Akses seluruh video modul setelah pembayaran diverifikasi Admin'}
       </span>
     </li>
     <li>
@@ -272,7 +424,7 @@
     </li>
     <li>
       <Icon name="verify-check" size={16} />
-      <span>Belajar mandiri terstruktur, tanpa distraksi forum atau chat</span>
+      <span>Pembayaran terpusat melalui rekening resmi Admin dengan konfirmasi bukti transfer</span>
     </li>
   </ul>
 </div>
@@ -285,7 +437,7 @@
   <div class="dialog-header">
     <div>
       <h1 id="checkout-dialog-title" class="dialog-title">
-        {createdOrder ? 'Instruksi Transfer & Email Tagihan' : 'Konfirmasi Pembayaran Pelatihan'}
+        {activeOrder ? 'Instruksi Transfer & Konfirmasi Pembayaran' : 'Konfirmasi Pembayaran Pelatihan'}
       </h1>
       <p class="dialog-sub">{courseTitle}</p>
     </div>
@@ -305,10 +457,10 @@
       <div class="alert alert-error" role="alert">{errorMessage}</div>
     {/if}
 
-    {#if !createdOrder}
+    {#if !activeOrder}
       <div class="confirm-grid">
         <div class="confirm-box">
-          <h2>Ringkasan Produk</h2>
+          <h2>Ringkasan Pembayaran</h2>
           <dl class="detail-list">
             <div>
               <dt>Pelatihan</dt>
@@ -323,18 +475,30 @@
               <dd class="mono">{buyerEmail}</dd>
             </div>
             <div>
+              <dt>Harga Pelatihan</dt>
+              <dd class="mono">{formatRupiah(pricing.basePriceIdr)}</dd>
+            </div>
+            <div>
+              <dt>Biaya Aplikasi ({PLATFORM_FEE_PERCENT}%)</dt>
+              <dd class="mono">{formatRupiah(pricing.platformFeeIdr)}</dd>
+            </div>
+            <div>
               <dt>Total Pembayaran</dt>
-              <dd class="mono total-figure">{formatRupiah(priceIdr)}</dd>
+              <dd class="mono total-figure">{formatRupiah(pricing.totalPayableIdr)}</dd>
             </div>
           </dl>
         </div>
 
         {#if activeBankAccount}
           <div class="confirm-box confirm-box--dark">
-            <h2>{bankAccounts.length > 1 ? 'Pilih Tujuan Transfer Bank' : 'Tujuan Transfer Bank'}</h2>
+            <h2>
+              {bankAccounts.length > 1
+                ? 'Pilih Rekening Resmi Admin'
+                : 'Rekening Transfer Resmi Admin'}
+            </h2>
             {#if bankAccounts.length > 1}
               <fieldset class="bank-choice-fieldset">
-                <legend class="visually-hidden">Pilih rekening tujuan transfer</legend>
+                <legend class="visually-hidden">Pilih rekening resmi Admin</legend>
                 {#each bankAccounts as bank (bank.accountNumber)}
                   <label
                     class="bank-choice-option"
@@ -376,31 +540,31 @@
       </div>
 
       <p class="checkout-disclaimer">
-        Dengan menekan tombol konfirmasi di bawah, pesanan akan dibuat, sistem mengirimkan email tagihan berisi rincian produk serta rekening tujuan transfer ke <strong>{buyerEmail}</strong>, serta mengirim notifikasi pesanan baru ke email pemilik pelatihan. Setelah Anda mentransfer dana, pemilik pelatihan akan memverifikasi pembayaran secara manual untuk membuka akses kelas.
+        Dengan menekan tombol bayar di bawah, pesanan dibuat dengan rincian harga pelatihan ditambah biaya aplikasi {PLATFORM_FEE_PERCENT}%. Sistem mengirim email tagihan resmi ke <strong>{buyerEmail}</strong>. Setelah transfer ke rekening Admin, unggah bukti transfer langsung di jendela ini agar Admin segera memverifikasi dan membuka akses kelas Anda.
       </p>
     {:else}
       <div class="alert alert-success">
-        <strong>Pesanan {createdOrder.orderCode} berhasil dibuat.</strong>
+        <strong>Pesanan {activeOrder.orderCode} aktif.</strong>
         {#if emailDeliveryStatus === 'SENT'}
-          Email tagihan resmi telah dikirim ke <strong>{createdOrder.buyerEmail}</strong>.
+          Email tagihan resmi telah dikirim ke <strong>{activeOrder.buyerEmail}</strong>.
         {:else}
-          Email tagihan profesional telah dibuat untuk <strong>{createdOrder.buyerEmail}</strong> (mode preview SMTP lokal aktif; klik tombol di bawah untuk melihat tampilan email).
+          Instruksi transfer resmi telah dicatat untuk <strong>{activeOrder.buyerEmail}</strong>.
         {/if}
       </div>
 
       <div class="transfer-panel">
         <div>
-          <span class="transfer-label">Bank Tujuan</span>
-          <strong>{createdOrder.bankName}</strong>
+          <span class="transfer-label">Bank Tujuan Resmi Admin</span>
+          <strong>{activeOrder.bankName}</strong>
         </div>
         <div>
-          <span class="transfer-label">Nomor Rekening</span>
+          <span class="transfer-label">Nomor Rekening Admin</span>
           <div class="account-copy-row">
-            <strong class="mono transfer-account">{createdOrder.bankAccountNumber}</strong>
+            <strong class="mono transfer-account">{activeOrder.bankAccountNumber}</strong>
             <button
               type="button"
               class="btn btn-on-dark btn-sm"
-              onclick={() => copyAccountNumber(createdOrder!.bankAccountNumber)}
+              onclick={() => copyAccountNumber(activeOrder!.bankAccountNumber)}
             >
               <Icon name="copy-clip" size={15} />
               {copied ? 'Tersalin' : 'Salin'}
@@ -409,13 +573,124 @@
         </div>
         <div>
           <span class="transfer-label">Atas Nama</span>
-          <strong>{createdOrder.bankAccountHolder}</strong>
+          <strong>{activeOrder.bankAccountHolder}</strong>
         </div>
         <div>
-          <span class="transfer-label">Nominal Transfer</span>
-          <strong class="mono transfer-amount">{formatRupiah(createdOrder.amountIdr)}</strong>
+          <span class="transfer-label">Total Transfer (termasuk biaya aplikasi {PLATFORM_FEE_PERCENT}%)</span>
+          <strong class="mono transfer-amount">{formatRupiah(activeOrder.amountIdr)}</strong>
+          {#if activeOrder.platformFeeIdr > 0}
+            <div class="transfer-breakdown mono">
+              Harga {formatRupiah(activeOrder.basePriceIdr)} + Fee {formatRupiah(activeOrder.platformFeeIdr)}
+            </div>
+          {/if}
         </div>
       </div>
+
+      <!-- Konfirmasi Pembayaran & Upload Bukti Transfer -->
+      <section class="proof-panel" aria-labelledby="proof-upload-heading">
+        <div class="proof-panel-head">
+          <div>
+            <h2 id="proof-upload-heading">Konfirmasi Pembayaran ke Admin</h2>
+            <p>
+              Sudah transfer? Unggah foto/screenshot bukti transfer bank atau PDF resi agar Admin langsung memverifikasi pesanan Anda.
+            </p>
+          </div>
+          {#if activeOrder.paymentProofSubmitted}
+            <a
+              href={`/api/orders/${activeOrder.id}/proof`}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-secondary btn-sm"
+            >
+              <Icon name="eye-open" size={15} />
+              Lihat Bukti Terkirim
+            </a>
+          {/if}
+        </div>
+
+        {#if proofFeedback}
+          <div class="alert alert-success" role="status" aria-live="polite">{proofFeedback}</div>
+        {/if}
+        {#if proofError}
+          <div class="alert alert-error" role="alert">{proofError}</div>
+        {/if}
+
+        {#if activeOrder.paymentProofSubmitted && !proofFeedback}
+          <div class="proof-existing-status">
+            <Icon name="verify-check" size={16} />
+            <span>
+              Bukti transfer sudah diterima pada{' '}
+              <strong>
+                {activeOrder.paymentConfirmedAt
+                  ? formatDateTimeIndonesia(activeOrder.paymentConfirmedAt)
+                  : 'baru saja'}
+              </strong>.
+              {#if activeOrder.paymentProofNote}
+                Catatan: "{activeOrder.paymentProofNote}".
+              {/if}
+              Anda dapat mengunggah file baru jika ingin memperbarui bukti transfer.
+            </span>
+          </div>
+        {/if}
+
+        <form class="proof-form" onsubmit={handleProofUpload}>
+          <div class="proof-form-grid">
+            <div class="field">
+              <label for="payment-proof-file">
+                File Bukti Transfer Bank <span class="req-mark" aria-hidden="true">*</span>
+              </label>
+              <input
+                bind:this={proofInputEl}
+                id="payment-proof-file"
+                name="proof"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,application/pdf"
+                class="input proof-file-input"
+                aria-describedby="payment-proof-file-hint"
+                required
+                onchange={handleProofFileChange}
+              />
+              <span id="payment-proof-file-hint" class="field-hint">
+                JPG, PNG, WebP, atau PDF · Maks. 5 MB
+              </span>
+            </div>
+
+            <div class="field">
+              <label for="payment-proof-note">Catatan Pengirim (opsional)</label>
+              <input
+                id="payment-proof-note"
+                name="note"
+                type="text"
+                maxlength="300"
+                class="input"
+                placeholder="Misal: BCA a.n. Budi, pukul 14.20"
+                bind:value={proofNote}
+              />
+            </div>
+          </div>
+
+          <div class="proof-actions">
+            <button type="submit" class="btn btn-primary" disabled={uploadingProof}>
+              <Icon name="upload-video" size={16} />
+              {uploadingProof
+                ? 'Mengunggah Bukti Transfer...'
+                : activeOrder.paymentProofSubmitted
+                  ? 'Perbarui Bukti Transfer'
+                  : 'Kirim Bukti Transfer ke Admin'}
+            </button>
+          </div>
+        </form>
+
+        <p class="admin-contact-footer">
+          Butuh bantuan terkait pembayaran? Hubungi Admin melalui email
+          <a
+            href={`mailto:${PLATFORM_SUPPORT_EMAIL}?subject=${encodeURIComponent(`Konfirmasi Pembayaran ${activeOrder.orderCode}`)}`}
+            class="contact-mail-link mono"
+          >
+            {PLATFORM_SUPPORT_EMAIL}
+          </a>.
+        </p>
+      </section>
 
       {#if invoiceHtml}
         <div class="email-preview-toggle">
@@ -425,7 +700,9 @@
             onclick={() => (showEmailPreview = !showEmailPreview)}
           >
             <Icon name="invoice-mail" size={16} />
-            {showEmailPreview ? 'Sembunyikan Pratinjau Email Tagihan' : 'Lihat Pratinjau Email Tagihan Profesional'}
+            {showEmailPreview
+              ? 'Sembunyikan Pratinjau Email Tagihan'
+              : 'Lihat Pratinjau Email Tagihan Profesional'}
           </button>
         </div>
 
@@ -444,7 +721,7 @@
   </div>
 
   <div class="dialog-footer">
-    {#if !createdOrder}
+    {#if !activeOrder}
       <button type="button" class="btn btn-secondary" onclick={closeModal}>Batal</button>
       <button
         type="button"
@@ -453,7 +730,9 @@
         onclick={handlePaidCheckout}
       >
         <Icon name="invoice-mail" size={17} />
-        {submitting ? 'Mengirim Email Tagihan...' : `Bayar ${formatRupiah(priceIdr)} & Kirim Email`}
+        {submitting
+          ? 'Mengirim Email Tagihan...'
+          : `Beli Sekarang`}
       </button>
     {:else}
       <button type="button" class="btn btn-secondary" onclick={closeModal}>Tutup</button>
@@ -477,7 +756,7 @@
   .checkout-price-row {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: 0.35rem;
     padding-block-end: 1rem;
     border-block-end: 1px solid var(--border-hairline);
   }
@@ -501,6 +780,51 @@
     color: var(--status-verified);
   }
 
+  .fee-breakdown {
+    margin: 0.55rem 0 0;
+    padding: 0.7rem 0.85rem;
+    border-radius: var(--radius-md);
+    background-color: var(--surface-canvas);
+    border: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .fee-breakdown > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: var(--text-xs);
+  }
+
+  .fee-breakdown dt {
+    color: var(--ink-secondary);
+  }
+
+  .fee-breakdown dd {
+    margin: 0;
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .fee-breakdown-total {
+    padding-block-start: 0.4rem;
+    margin-block-start: 0.15rem;
+    border-block-start: 1px dashed var(--border-strong);
+  }
+
+  .fee-breakdown-total dt {
+    font-weight: 700;
+    color: var(--ink-primary);
+  }
+
+  .fee-breakdown-total dd {
+    font-weight: 700;
+    color: var(--accent-terracotta);
+  }
+
   .checkout-note {
     font-size: var(--text-sm);
     color: var(--ink-secondary);
@@ -514,6 +838,29 @@
     display: flex;
     flex-direction: column;
     gap: 0.6rem;
+  }
+
+  .admin-contact-hint {
+    margin: 0.25rem 0 0;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    line-height: 1.5;
+  }
+
+  .contact-mail-link {
+    color: var(--accent-terracotta);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .contact-mail-link:hover {
+    color: var(--accent-terracotta-hover);
+  }
+
+  .req-mark {
+    color: var(--accent-terracotta);
+    font-weight: 700;
   }
 
   .bank-summary {
@@ -578,12 +925,14 @@
 
   .confirm-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1rem;
     margin-block-end: 1.15rem;
   }
 
   .confirm-box {
+    min-width: 0;
+    overflow-wrap: anywhere;
     padding: 1.1rem;
     border-radius: var(--radius-md);
     background-color: var(--surface-canvas);
@@ -697,14 +1046,19 @@
   }
 
   .transfer-panel {
-    margin-block: 1.15rem;
-    padding: 1.25rem;
+    margin-block: 1.1rem;
+    padding: 1.2rem;
     border-radius: var(--radius-md);
     background-color: var(--surface-teal);
     color: var(--ink-on-teal);
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1rem;
+  }
+
+  .transfer-panel > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .transfer-label {
@@ -727,6 +1081,134 @@
     color: var(--accent-gold-dark);
   }
 
+  .transfer-breakdown {
+    font-size: 0.74rem;
+    color: var(--ink-muted-on-teal);
+    margin-block-start: 0.2rem;
+  }
+
+  .proof-panel {
+    container-type: inline-size;
+    padding: 1.15rem;
+    border-radius: var(--radius-md);
+    background-color: var(--surface-canvas);
+    border: 1px solid var(--border-strong);
+    margin-block-end: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .proof-panel-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .proof-panel-head h2 {
+    font-family: var(--font-body);
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+    margin: 0 0 0.2rem;
+  }
+
+  .proof-panel-head p {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    max-width: 56ch;
+  }
+
+  .proof-existing-status {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--status-verified-bg);
+    border: 1px solid #b5decb;
+    color: var(--status-verified);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+  }
+
+  .proof-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .proof-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.85rem 1rem;
+    align-items: start;
+  }
+
+  .proof-form-grid .field {
+    margin-block-end: 0;
+    min-width: 0;
+  }
+
+  .proof-form-grid .field label {
+    line-height: 1.35;
+  }
+
+  .proof-file-input {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: 48px;
+    padding: 0.42rem 0.65rem;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .proof-file-input::file-selector-button {
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--ink-primary);
+    background-color: var(--surface-parchment);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 0.36rem 0.7rem;
+    margin-inline-end: 0.6rem;
+    cursor: pointer;
+  }
+
+  .proof-file-input::file-selector-button:hover {
+    background-color: var(--border-hairline);
+  }
+
+  @container (max-width: 580px) {
+    .proof-form-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .proof-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.65rem;
+    align-items: center;
+  }
+
+  .admin-contact-footer {
+    margin: 0;
+    padding-block-start: 0.65rem;
+    border-block-start: 1px solid var(--border-hairline);
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+  }
+
   .email-preview-toggle {
     margin-block-end: 0.9rem;
   }
@@ -745,10 +1227,22 @@
     display: block;
   }
 
-  @media (max-width: 640px) {
+  @media (max-width: 680px) {
     .confirm-grid,
-    .transfer-panel {
+    .transfer-panel,
+    .proof-form-grid {
       grid-template-columns: 1fr;
+    }
+
+    .proof-panel,
+    .transfer-panel {
+      padding: 0.95rem;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .proof-actions .btn {
+      width: 100%;
     }
   }
 </style>

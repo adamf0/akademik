@@ -5,6 +5,7 @@
     formatDurationSeconds,
     resolvePlayableVideo,
   } from '@/shared/utils/formatters';
+  import { safeSetLessonHtml } from '@/shared/utils/safeHtmlDom';
   import { canWatchLesson, type CertificateEntity } from '@/modules/enrollment/domain/Enrollment';
   import type { CourseDetail, CourseLessonEntity } from '@/modules/course/domain/Course';
 
@@ -33,6 +34,7 @@
   let savingProgress = $state(false);
   let feedbackMessage = $state('');
   let errorMessage = $state('');
+  let summaryContentEl = $state<HTMLDivElement | null>(null);
 
   function pickInitialLesson(): CourseLessonEntity | null {
     if (allLessons.length === 0) return null;
@@ -91,6 +93,13 @@
   const activePlayable = $derived(
     activeLesson ? resolvePlayableVideo(activeLesson.videoUrl) : null
   );
+
+  $effect(() => {
+    const el = summaryContentEl;
+    const html = activeLesson?.summary ?? '';
+    if (!el) return;
+    void safeSetLessonHtml(el, html);
+  });
 
   function selectLesson(lesson: CourseLessonEntity) {
     activeLessonId = lesson.id;
@@ -267,7 +276,7 @@
         {#if activeLesson.summary}
           <div class="lesson-summary-box">
             <h2>Ringkasan Materi</h2>
-            <p>{activeLesson.summary}</p>
+            <div class="lesson-summary-rich" bind:this={summaryContentEl}></div>
           </div>
         {/if}
       </div>
@@ -520,12 +529,134 @@
     text-transform: uppercase;
     letter-spacing: 0.06em;
     color: var(--ink-secondary);
-    margin-block-end: 0.45rem;
+    margin-block-end: 0.65rem;
   }
 
-  .lesson-summary-box p {
+  .lesson-summary-rich {
     font-size: var(--text-sm);
+    color: var(--ink-primary);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+
+  .lesson-summary-rich :global(> :first-child) {
+    margin-block-start: 0;
+  }
+
+  .lesson-summary-rich :global(> :last-child) {
+    margin-block-end: 0;
+  }
+
+  .lesson-summary-rich :global(p) {
+    margin-block: 0.55rem;
     color: var(--ink-secondary);
+  }
+
+  .lesson-summary-rich :global(h3) {
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    line-height: 1.3;
+    color: var(--ink-primary);
+    margin-block: 1rem 0.45rem;
+  }
+
+  .lesson-summary-rich :global(h4) {
+    font-family: var(--font-body);
+    font-size: 0.98rem;
+    font-weight: 700;
+    color: var(--ink-primary);
+    margin-block: 0.85rem 0.35rem;
+  }
+
+  .lesson-summary-rich :global(ul),
+  .lesson-summary-rich :global(ol) {
+    margin-block: 0.55rem;
+    padding-inline-start: 1.35rem;
+    color: var(--ink-secondary);
+  }
+
+  .lesson-summary-rich :global(li) {
+    margin-block: 0.25rem;
+  }
+
+  .lesson-summary-rich :global(blockquote) {
+    margin-block: 0.85rem;
+    margin-inline: 0;
+    padding: 0.7rem 1rem;
+    border-inline-start: 3px solid var(--surface-teal);
+    background-color: var(--surface-canvas);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    color: var(--ink-secondary);
+  }
+
+  .lesson-summary-rich :global(code) {
+    font-family: var(--font-mono);
+    font-size: 0.85em;
+    background-color: var(--surface-parchment);
+    color: var(--surface-teal);
+    padding: 0.12rem 0.38rem;
+    border-radius: var(--radius-sm);
+  }
+
+  .lesson-summary-rich :global(pre) {
+    margin-block: 0.85rem;
+    padding: 0.9rem 1rem;
+    border-radius: var(--radius-md);
+    background-color: var(--surface-teal-deep);
+    color: var(--ink-on-teal);
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    line-height: 1.6;
+    overflow-x: auto;
+  }
+
+  .lesson-summary-rich :global(pre code) {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+  }
+
+  .lesson-summary-rich :global(a) {
+    color: var(--accent-terracotta);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .lesson-summary-rich :global(a:hover) {
+    color: var(--accent-terracotta-hover);
+  }
+
+  .lesson-summary-rich :global(hr) {
+    border: 0;
+    border-block-start: 1px solid var(--border-hairline);
+    margin-block: 1rem;
+  }
+
+  .lesson-summary-rich :global(figure) {
+    margin: 0.85rem 0;
+    overflow-x: auto;
+  }
+
+  .lesson-summary-rich :global(table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-xs);
+    margin-block: 0.75rem;
+  }
+
+  .lesson-summary-rich :global(th),
+  .lesson-summary-rich :global(td) {
+    border: 1px solid var(--border-strong);
+    padding: 0.5rem 0.65rem;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .lesson-summary-rich :global(th) {
+    background-color: var(--surface-parchment);
+    color: var(--ink-primary);
+    font-weight: 700;
   }
 
   .curriculum-sidebar {

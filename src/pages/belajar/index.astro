@@ -17,9 +17,19 @@ import {
   type ListLearnerDashboardQuery,
 } from '@/modules/enrollment/application/EnrollmentQueries';
 import type { LearnerCourseSummary } from '@/modules/enrollment/domain/Enrollment';
-import { canManageCourses, type PublicUser } from '@/modules/auth/domain/User';
-import { PRICING_TYPES } from '@/shared/constants/platform';
-import { formatDurationSeconds, formatRupiah } from '@/shared/utils/formatters';
+import {
+  canManageCourses,
+  type PublicUser,
+} from '@/modules/auth/domain/User';
+import {
+  PLATFORM_FEE_PERCENT,
+  PLATFORM_SUPPORT_EMAIL,
+  PRICING_TYPES,
+} from '@/shared/constants/platform';
+import {
+  formatDurationSeconds,
+  formatRupiah,
+} from '@/shared/utils/formatters';
 
 const user = Astro.locals.user;
 if (!user) {
@@ -213,12 +223,19 @@ const learnerPreloadImages = items.map((item, idx) => ({
                     <>
                       <div class="transfer-reminder">
                         <div class="mono"><strong>{item.orderCode}</strong> · {formatRupiah(item.priceIdr)}</div>
+                        {item.platformFeeIdr > 0 && (
+                          <div class="mono">
+                            Harga {formatRupiah(item.basePriceIdr)} + Biaya Aplikasi {PLATFORM_FEE_PERCENT}% ({formatRupiah(item.platformFeeIdr)})
+                          </div>
+                        )}
                         <div>{item.bankName} · <strong class="mono">{item.bankAccountNumber}</strong></div>
-                        <div>a.n. {item.bankAccountHolder}</div>
+                        <div>a.n. {item.bankAccountHolder} (Rekening Resmi Admin)</div>
                       </div>
                       <p class="pending-caption">
                         {item.accessStatus === 'PENDING_PAYMENT'
-                          ? 'Instruksi transfer telah dikirim ke email Anda. Setelah pemilik kelas memverifikasi pembayaran, seluruh video langsung terbuka.'
+                          ? item.paymentProofSubmitted
+                            ? 'Bukti transfer Anda sudah diterima. Admin sedang memeriksa mutasi rekening untuk mengaktifkan akses kelas.'
+                            : 'Transfer sesuai total di atas ke rekening resmi Admin, lalu unggah bukti transfer agar Admin segera memverifikasi pembayaran Anda.'
                           : item.courseArchived
                             ? 'Pelatihan ini telah diarsipkan oleh Creator dan tidak lagi menerima pesanan baru.'
                             : item.accessStatus === 'EXPIRED_PAYMENT'
@@ -227,10 +244,32 @@ const learnerPreloadImages = items.map((item, idx) => ({
                       </p>
                       {(!item.courseArchived || item.accessStatus === 'PENDING_PAYMENT') && (
                         <div class="card-actions">
-                          <a href={`/pelatihan/${item.courseSlug}`} class="btn btn-secondary btn-sm">
-                            Lihat Detail & Email Tagihan
+                          <a
+                            href={
+                              item.accessStatus === 'PENDING_PAYMENT'
+                                ? `/pelatihan/${item.courseSlug}#konfirmasi`
+                                : `/pelatihan/${item.courseSlug}`
+                            }
+                            class={`btn btn-sm ${item.accessStatus === 'PENDING_PAYMENT' ? 'btn-accent' : 'btn-secondary'}`}
+                          >
+                            {item.accessStatus === 'PENDING_PAYMENT'
+                              ? item.paymentProofSubmitted
+                                ? 'Lihat / Ganti Bukti Transfer'
+                                : 'Konfirmasi & Unggah Bukti'
+                              : 'Lihat Detail Pelatihan'}
                           </a>
                         </div>
+                      )}
+                      {item.accessStatus === 'PENDING_PAYMENT' && (
+                        <p class="pending-support-hint">
+                          Butuh bantuan? Hubungi{' '}
+                          <a
+                            href={`mailto:${PLATFORM_SUPPORT_EMAIL}?subject=${encodeURIComponent(`Konfirmasi Pembayaran ${item.orderCode}`)}`}
+                            class="support-mail-link mono"
+                          >
+                            {PLATFORM_SUPPORT_EMAIL}
+                          </a>
+                        </p>
                       )}
                     </>
                   )}
@@ -242,19 +281,90 @@ const learnerPreloadImages = items.map((item, idx) => ({
       }
     </div>
   </section>
+  <dialog id="upgrade-creator-dialog" class="cendekia-dialog" aria-labelledby="upgrade-creator-title">
+    <div class="dialog-header">
+      <div>
+        <h2 id="upgrade-creator-title">Aktifkan Akun Creator</h2>
+        <p class="head-sub">Pahami ketentuan biaya aplikasi 10% sebelum membuka Studio Creator.</p>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" id="close-upgrade-dialog">Tutup</button>
+    </div>
+    <form id="upgrade-creator-form" class="dialog-body">
+      <div class="alert alert-info" style="margin-block-end: 1rem;">
+        <strong>Skema Biaya Aplikasi 10% &amp; Pencairan Dana:</strong> Biaya aplikasi sebesar 10% ditambahkan di atas harga kelas yang Anda pasang dan dibayar oleh peserta (contoh: harga kelas Rp 100.000, peserta membayar Rp 110.000). Dana peserta masuk ke rekening resmi Admin, lalu setelah diverifikasi, hak Anda sebesar Rp 100.000 dicairkan Admin ke rekening Creator Anda.
+      </div>
+      <label style="display:flex;align-items:flex-start;gap:0.6rem;font-size:0.9rem;cursor:pointer;">
+        <input
+          type="checkbox"
+          id="upgrade-fee-terms"
+          required
+          style="width:1.15rem;height:1.15rem;margin-top:0.15rem;accent-color:var(--surface-teal);"
+        />
+        <span>
+          Saya memahami dan menyetujui ketentuan biaya aplikasi 10% (dibayar peserta), pembayaran terpusat ke rekening Admin, dan pencairan dana ke rekening saya.
+        </span>
+      </label>
+      <div id="upgrade-creator-error" class="alert alert-error" role="alert" hidden style="margin-block-start:0.85rem;"></div>
+      <div class="dialog-footer" style="padding:1rem 0 0;border:0;margin-block-start:1rem;">
+        <button type="button" class="btn btn-secondary" id="cancel-upgrade-dialog">Batal</button>
+        <button type="submit" class="btn btn-accent" id="confirm-upgrade-creator-btn">
+          Setuju &amp; Aktifkan Akun Creator
+        </button>
+      </div>
+    </form>
+  </dialog>
 </BaseLayout>
 
 <script>
   const upgradeBtn = document.getElementById('upgrade-creator-btn');
-  upgradeBtn?.addEventListener('click', async () => {
-    upgradeBtn.setAttribute('disabled', 'true');
-    upgradeBtn.textContent = 'Mengaktifkan Studio Creator...';
-    const res = await fetch('/api/auth/become-creator', { method: 'POST' });
-    if (res.ok) {
+  const upgradeDialog = document.getElementById('upgrade-creator-dialog') as HTMLDialogElement | null;
+  const closeUpgradeBtn = document.getElementById('close-upgrade-dialog');
+  const cancelUpgradeBtn = document.getElementById('cancel-upgrade-dialog');
+  const upgradeForm = document.getElementById('upgrade-creator-form') as HTMLFormElement | null;
+  const upgradeTerms = document.getElementById('upgrade-fee-terms') as HTMLInputElement | null;
+  const confirmUpgradeBtn = document.getElementById('confirm-upgrade-creator-btn') as HTMLButtonElement | null;
+  const upgradeErrorEl = document.getElementById('upgrade-creator-error');
+
+  upgradeBtn?.addEventListener('click', () => {
+    if (upgradeErrorEl) {
+      upgradeErrorEl.textContent = '';
+      upgradeErrorEl.setAttribute('hidden', 'true');
+    }
+    upgradeDialog?.showModal();
+  });
+
+  closeUpgradeBtn?.addEventListener('click', () => upgradeDialog?.close());
+  cancelUpgradeBtn?.addEventListener('click', () => upgradeDialog?.close());
+
+  upgradeForm?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!upgradeTerms?.checked) return;
+    confirmUpgradeBtn?.setAttribute('disabled', 'true');
+    if (confirmUpgradeBtn) confirmUpgradeBtn.textContent = 'Mengaktifkan Studio Creator...';
+    if (upgradeErrorEl) {
+      upgradeErrorEl.textContent = '';
+      upgradeErrorEl.setAttribute('hidden', 'true');
+    }
+
+    try {
+      const res = await fetch('/api/auth/become-creator', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ acceptedCreatorFeeTerms: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal mengaktifkan akun Creator.');
+      }
       window.location.href = '/studio';
-    } else {
-      upgradeBtn.removeAttribute('disabled');
-      upgradeBtn.textContent = 'Aktifkan Akun Creator';
+    } catch (err) {
+      if (upgradeErrorEl) {
+        upgradeErrorEl.textContent =
+          err instanceof Error ? err.message : 'Gagal mengaktifkan akun Creator.';
+        upgradeErrorEl.removeAttribute('hidden');
+      }
+      confirmUpgradeBtn?.removeAttribute('disabled');
+      if (confirmUpgradeBtn) confirmUpgradeBtn.textContent = 'Setuju & Aktifkan Akun Creator';
     }
   });
 </script>
@@ -496,6 +606,24 @@ const learnerPreloadImages = items.map((item, idx) => ({
   .pending-caption {
     font-size: var(--text-xs);
     color: var(--ink-secondary);
+  }
+
+  .pending-support-hint {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    line-height: 1.45;
+  }
+
+  .support-mail-link {
+    color: var(--accent-terracotta);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .support-mail-link:hover {
+    color: var(--accent-terracotta-hover);
   }
 
   .card-actions {
