@@ -49,10 +49,14 @@ import {
   formatRupiah,
   formatRupiahInput,
   formatUploadSpeed,
+  parseGoogleDriveFileId,
+  parseGoogleDrivePreviewMetadata,
   parseIso8601DurationSeconds,
+  parseMp4DurationSeconds,
   parseRupiahInput,
   parseVimeoVideoId,
   parseYouTubeVideoId,
+  parseYouTubeWatchMetadata,
   resolvePlayableVideo,
   slugifyText,
   splitDurationSeconds,
@@ -272,6 +276,120 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     assert.ok(INDONESIAN_BANKS.includes('SeaBank Indonesia'));
     assert.ok(INDONESIAN_BANKS.includes('Bank Jateng (BPD Jawa Tengah)'));
     assert.equal(slugifyText('Arsitektur Modular & CQRS!'), 'arsitektur-modular-cqrs');
+  });
+
+  it('classifies YouTube watch metadata for public, unlisted, private, embed-disabled, and unavailable videos', () => {
+    const unlistedHtml =
+      '{"playabilityStatus":{"status":"OK","playableInEmbed":true},"videoDetails":{"lengthSeconds":"852"},"microformat":{"playerMicroformatRenderer":{"isUnlisted":true}}}';
+    const unlisted = parseYouTubeWatchMetadata(unlistedHtml);
+    assert.equal(unlisted.availability, 'ok');
+    assert.equal(unlisted.isUnlisted, true);
+    assert.equal(unlisted.durationSeconds, 852);
+    assert.equal(unlisted.warningMessage, null);
+
+    const privateHtml =
+      '{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Private video","messages":["This is a private video. Please sign in to verify that you may see it."]}}';
+    const priv = parseYouTubeWatchMetadata(privateHtml);
+    assert.equal(priv.availability, 'private');
+    assert.equal(priv.durationSeconds, null);
+    assert.match(priv.warningMessage ?? '', /Pribadi \(Private\)/i);
+
+    const noEmbedHtml =
+      '{"playabilityStatus":{"status":"OK","playableInEmbed":false},"videoDetails":{"lengthSeconds":"300"}}';
+    const noEmbed = parseYouTubeWatchMetadata(noEmbedHtml);
+    assert.equal(noEmbed.availability, 'embed_disabled');
+    assert.equal(noEmbed.durationSeconds, 300);
+    assert.match(noEmbed.warningMessage ?? '', /Penyematan \(embed\)/i);
+
+    const unavailableHtml =
+      '{"playabilityStatus":{"status":"ERROR","reason":"Video unavailable"}}';
+    const unavail = parseYouTubeWatchMetadata(unavailableHtml);
+    assert.equal(unavail.availability, 'unavailable');
+    assert.equal(unavail.durationSeconds, null);
+    assert.ok(unavail.warningMessage);
+  });
+
+  it('parses Google Drive video links, classifies preview availability, and reads MP4 mvhd duration', () => {
+    const driveId = '1-Niy3dlYnPWLYc9hDjJYKiWOW8WpG86Q';
+    assert.equal(
+      parseGoogleDriveFileId(`https://drive.google.com/file/d/${driveId}/view?usp=sharing`),
+      driveId
+    );
+    assert.equal(
+      parseGoogleDriveFileId(`https://drive.google.com/file/u/0/d/${driveId}/preview`),
+      driveId
+    );
+    assert.equal(
+      parseGoogleDriveFileId(`https://drive.google.com/open?id=${driveId}`),
+      driveId
+    );
+    assert.equal(
+      parseGoogleDriveFileId(`https://drive.usercontent.google.com/download?id=${driveId}&export=download`),
+      driveId
+    );
+    assert.equal(parseGoogleDriveFileId('https://example.com/file/d/short/view'), null);
+
+    assert.deepEqual(
+      resolvePlayableVideo(`https://drive.google.com/file/d/${driveId}/view?usp=drive_link`),
+      {
+        kind: 'embed',
+        url: `https://drive.google.com/file/d/${driveId}/preview`,
+        provider: 'google-drive',
+      }
+    );
+
+    const okDrive = parseGoogleDrivePreviewMetadata(
+      '{"docs-dm":"video/mp4"} itemJson: [null,"demo.mp4"]',
+      `https://drive.google.com/file/d/${driveId}/preview`,
+      200
+    );
+    assert.equal(okDrive.availability, 'ok');
+    assert.equal(okDrive.warningMessage, null);
+
+    const restrictedDrive = parseGoogleDrivePreviewMetadata(
+      '<html>Sign in</html>',
+      'https://accounts.google.com/v3/signin/identifier',
+      200
+    );
+    assert.equal(restrictedDrive.availability, 'restricted');
+    assert.match(restrictedDrive.warningMessage ?? '', /dibatasi \(Restricted\)/i);
+
+    const notVideoDrive = parseGoogleDrivePreviewMetadata(
+      '{"docs-dm":"application/pdf"} itemJson: [null,"modul.pdf"]',
+      `https://drive.google.com/file/d/${driveId}/preview`,
+      200
+    );
+    assert.equal(notVideoDrive.availability, 'not_video');
+
+    const missingDrive = parseGoogleDrivePreviewMetadata(
+      '',
+      `https://drive.google.com/file/d/${driveId}/preview`,
+      404
+    );
+    assert.equal(missingDrive.availability, 'unavailable');
+
+    // Synthetic ISO BMFF mvhd v0 box (size=108, timescale=1000, duration=43334 => 43s)
+    const v0 = new Uint8Array(120);
+    const v0View = new DataView(v0.buffer);
+    v0View.setUint32(4, 108, false);
+    v0.set([0x6d, 0x76, 0x68, 0x64], 8); // 'mvhd'
+    v0[12] = 0; // version 0
+    v0View.setUint32(24, 1000, false); // timescale
+    v0View.setUint32(28, 43334, false); // duration
+    assert.equal(parseMp4DurationSeconds(v0), 43);
+
+    // Synthetic ISO BMFF mvhd v1 box (size=120, timescale=600, duration=72000 => 120s)
+    const v1 = new Uint8Array(132);
+    const v1View = new DataView(v1.buffer);
+    v1View.setUint32(4, 120, false);
+    v1.set([0x6d, 0x76, 0x68, 0x64], 8); // 'mvhd'
+    v1[12] = 1; // version 1
+    v1View.setUint32(32, 600, false); // timescale
+    v1View.setUint32(36, 0, false); // duration high 32
+    v1View.setUint32(40, 72000, false); // duration low 32
+    assert.equal(parseMp4DurationSeconds(v1), 120);
+
+    assert.equal(parseMp4DurationSeconds(new Uint8Array(64)), null);
   });
 
   it('assembles multi-chunk video uploads byte-identically and cleans temp chunks', async () => {

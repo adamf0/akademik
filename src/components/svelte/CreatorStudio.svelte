@@ -29,6 +29,7 @@
     formatRupiah,
     formatRupiahInput,
     formatUploadSpeed,
+    parseGoogleDriveFileId,
     parseRupiahInput,
     parseVimeoVideoId,
     parseYouTubeVideoId,
@@ -133,7 +134,15 @@
   let uploadProgress = $state<ChunkUploadProgress | null>(null);
   let uploadAbortController: AbortController | null = null;
   let youtubeUrlInput = $state('');
+  let youtubeWarning = $state('');
+  let youtubeWarningSource = $state<'' | 'server' | 'player'>('');
+  let youtubeShowGuideCta = $state(false);
+  let youtubePreviewRefreshTick = $state(0);
+  let ytIframeEl = $state<HTMLIFrameElement | null>(null);
   let otherVideoUrlInput = $state('');
+  let otherVideoWarning = $state('');
+  let otherShowDriveGuideCta = $state(false);
+  let otherPreviewRefreshTick = $state(0);
   let otherPreviewFailed = $state(false);
   let lessonHours = $state<number>(0);
   let lessonMinutes = $state<number>(0);
@@ -152,10 +161,25 @@
     combineDurationSeconds(lessonHours, lessonMinutes, lessonSeconds)
   );
   const parsedYouTubeId = $derived(parseYouTubeVideoId(youtubeUrlInput));
+  const ytStudioDirectEditUrl = $derived(
+    parsedYouTubeId
+      ? `https://studio.youtube.com/video/${parsedYouTubeId}/edit`
+      : 'https://studio.youtube.com'
+  );
+  const youtubeEmbedSrc = $derived.by(() => {
+    if (!parsedYouTubeId) return '';
+    const params = new URLSearchParams({ enablejsapi: '1', rel: '0' });
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      params.set('origin', window.location.origin);
+    }
+    return `https://www.youtube.com/embed/${parsedYouTubeId}?${params.toString()}`;
+  });
   const parsedOtherVimeoId = $derived(parseVimeoVideoId(otherVideoUrlInput));
+  const parsedOtherDriveId = $derived(parseGoogleDriveFileId(otherVideoUrlInput));
   const canPreviewOtherDirectVideo = $derived(
     Boolean(otherVideoUrlInput.trim()) &&
       !parsedOtherVimeoId &&
+      !parsedOtherDriveId &&
       !parseYouTubeVideoId(otherVideoUrlInput)
   );
 
@@ -194,6 +218,155 @@
   let imagePreviewDialogEl: HTMLDialogElement | null = null;
   let confirmDialogEl: HTMLDialogElement | null = null;
   let confirmCancelBtnEl: HTMLButtonElement | null = null;
+  let ytGuideDrawerEl: HTMLDialogElement | null = null;
+  let ytGuideVideoEl = $state<HTMLVideoElement | null>(null);
+  let ytGuideDrawerOpen = $state(false);
+  let activeGuideProvider = $state<'youtube' | 'google-drive'>('youtube');
+  let ytGuideMediaView = $state<'video' | 1 | 2 | 3 | 4>('video');
+
+  interface VisibilityGuideStep {
+    step: 1 | 2 | 3 | 4;
+    title: string;
+    detail: string;
+    imageSrc: string;
+    imageAlt: string;
+  }
+
+  const ytGuideSteps: VisibilityGuideStep[] = [
+    {
+      step: 1,
+      title: 'Buka Detail video di YouTube Studio',
+      detail:
+        'Pilih menu Konten lalu klik video berstatus Pribadi Anda, atau klik tombol Buka Halaman Edit Video Ini di atas.',
+      imageSrc: '/guides/yt-step-1-detail.png',
+      imageAlt: 'Menu Konten di YouTube Studio dengan video berstatus Pribadi yang ditandai untuk diklik',
+    },
+    {
+      step: 2,
+      title: 'Ubah Visibilitas ke Tidak publik',
+      detail:
+        'Klik kotak Visibilitas di panel kanan, pilih Tidak publik (tetap tersembunyi dari pencarian), lalu klik Selesai.',
+      imageSrc: '/guides/yt-step-2-visibility.png',
+      imageAlt: 'Popup Visibilitas YouTube Studio dengan opsi Tidak publik dipilih dan tombol Selesai ditandai',
+    },
+    {
+      step: 3,
+      title: 'Klik Simpan lalu Deteksi Ulang',
+      detail:
+        'Tekan tombol Simpan (hitam) di kanan atas YouTube Studio, lalu kembali ke sini dan klik Coba Deteksi Ulang.',
+      imageSrc: '/guides/yt-step-4-save.png',
+      imageAlt: 'Halaman Detail video YouTube Studio dengan tombol Simpan aktif di kanan atas ditandai',
+    },
+  ];
+
+  const driveGuideSteps: VisibilityGuideStep[] = [
+    {
+      step: 1,
+      title: 'Klik ikon titik tiga > Bagikan > Bagikan',
+      detail:
+        'Di Google Drive, klik ikon titik tiga (⋮) di sisi kanan baris file video Anda, arahkan ke Bagikan, lalu pilih Bagikan.',
+      imageSrc: '/guides/gd-step-1-share-menu.png',
+      imageAlt: 'Menu ikon titik tiga pada baris file Google Drive dengan pilihan Bagikan lalu submenu Bagikan',
+    },
+    {
+      step: 2,
+      title: 'Klik Dibatasi pada bagian Akses umum',
+      detail:
+        'Di dialog Bagikan, cari bagian Akses umum lalu klik dropdown bertuliskan Dibatasi.',
+      imageSrc: '/guides/gd-step-2-general-access.png',
+      imageAlt: 'Dialog Bagikan Google Drive dengan kursor mengklik dropdown Dibatasi pada bagian Akses umum',
+    },
+    {
+      step: 3,
+      title: 'Pilih Siapa saja yang memiliki link',
+      detail:
+        'Ubah pilihan menjadi Siapa saja yang memiliki link dan pastikan perannya tetap Pelihat.',
+      imageSrc: '/guides/gd-step-3-anyone-link.png',
+      imageAlt: 'Dropdown Akses umum Google Drive dengan kursor memilih Siapa saja yang memiliki link',
+    },
+    {
+      step: 4,
+      title: 'Salin link, klik Selesai, lalu Deteksi Ulang',
+      detail:
+        'Setelah akses berubah menjadi Pelihat, klik Salin link bila perlu lalu tekan Selesai. Kembali ke sini dan klik Coba Deteksi Ulang.',
+      imageSrc: '/guides/gd-step-4-done-link.png',
+      imageAlt: 'Dialog Bagikan Google Drive dengan status Pelihat, tombol Salin link, notifikasi Link disalin, dan kursor pada tombol Selesai',
+    },
+  ];
+
+  const driveDirectFileUrl = $derived(
+    parsedOtherDriveId
+      ? `https://drive.google.com/file/d/${parsedOtherDriveId}/view`
+      : 'https://drive.google.com/drive/my-drive'
+  );
+
+  const activeGuideConfig = $derived.by(() => {
+    if (activeGuideProvider === 'google-drive') {
+      return {
+        kicker: 'PANDUAN GOOGLE DRIVE',
+        heading: 'Atur Akses File agar Video Terdeteksi',
+        subtitleStrong: 'Siapa saja yang memiliki link',
+        subtitleBefore: 'Ubah Akses umum dari Dibatasi menjadi ',
+        subtitleAfter: ' (Pelihat) agar durasi terbaca dan peserta dapat memutar video.',
+        primaryUrl: driveDirectFileUrl,
+        primaryLabel: parsedOtherDriveId
+          ? 'Buka File Video Ini di Google Drive'
+          : 'Buka Google Drive',
+        primaryUrlText: parsedOtherDriveId
+          ? `drive.google.com/file/d/${parsedOtherDriveId}/view`
+          : 'drive.google.com/drive/my-drive',
+        secondaryLinks: [
+          { label: 'Buka Google Drive Saya', href: 'https://drive.google.com/drive/my-drive' },
+          {
+            label: 'Bantuan Resmi Google Drive',
+            href: 'https://support.google.com/drive/answer/2494822?hl=id',
+          },
+        ],
+        videoSrc: '/guides/gdrive-sharing-walkthrough.mp4',
+        posterSrc: '/guides/gdrive-sharing-poster.png',
+        videoWidth: 1280,
+        videoHeight: 644,
+        steps: driveGuideSteps,
+        footerOpenLabel: parsedOtherDriveId ? 'Buka File di Drive' : 'Buka Google Drive',
+        canRetry: Boolean(parsedOtherDriveId),
+      };
+    }
+    return {
+      kicker: 'PANDUAN YOUTUBE STUDIO',
+      heading: 'Atur Visibilitas agar Video Terdeteksi',
+      subtitleStrong: 'Tidak publik',
+      subtitleBefore: 'Ubah dari Pribadi ke ',
+      subtitleAfter: ' (tetap tersembunyi dari publik) lalu simpan perubahan.',
+      primaryUrl: ytStudioDirectEditUrl,
+      primaryLabel: parsedYouTubeId
+        ? 'Buka Halaman Edit Video Ini di YouTube Studio'
+        : 'Buka YouTube Studio',
+      primaryUrlText: parsedYouTubeId
+        ? `studio.youtube.com/video/${parsedYouTubeId}/edit`
+        : 'studio.youtube.com',
+      secondaryLinks: [
+        { label: 'Daftar Konten YouTube Studio', href: 'https://studio.youtube.com' },
+        {
+          label: 'Bantuan Resmi YouTube',
+          href: 'https://support.google.com/youtube/answer/157177?hl=id',
+        },
+      ],
+      videoSrc: '/guides/youtube-visibility-walkthrough.mp4',
+      posterSrc: '/guides/youtube-visibility-poster.png',
+      videoWidth: 1280,
+      videoHeight: 644,
+      steps: ytGuideSteps,
+      footerOpenLabel: parsedYouTubeId ? 'Buka Detail Video' : 'Buka YouTube Studio',
+      canRetry: Boolean(parsedYouTubeId),
+    };
+  });
+
+  const activeYtGuideStep = $derived(
+    ytGuideMediaView === 'video'
+      ? null
+      : (activeGuideConfig.steps.find((item) => item.step === ytGuideMediaView) ??
+          activeGuideConfig.steps[0])
+  );
   let emailPreviewSubject = $state('');
   let emailPreviewRecipient = $state('');
   let emailPreviewStatus = $state('');
@@ -262,24 +435,146 @@
     const targetUrl =
       lessonSourceType === VIDEO_SOURCE_TYPES.YOUTUBE
         ? youtubeUrlInput.trim()
-        : lessonSourceType === VIDEO_SOURCE_TYPES.OTHER && parsedOtherVimeoId
+        : lessonSourceType === VIDEO_SOURCE_TYPES.OTHER &&
+            (parsedOtherVimeoId || parsedOtherDriveId)
           ? otherVideoUrlInput.trim()
           : '';
 
     const shouldProbe =
       (lessonSourceType === VIDEO_SOURCE_TYPES.YOUTUBE && Boolean(parsedYouTubeId)) ||
-      (lessonSourceType === VIDEO_SOURCE_TYPES.OTHER && Boolean(parsedOtherVimeoId));
+      (lessonSourceType === VIDEO_SOURCE_TYPES.OTHER &&
+        Boolean(parsedOtherVimeoId || parsedOtherDriveId));
 
     if (!shouldProbe || !targetUrl || targetUrl === lastProbedUrl) {
       return;
     }
 
-    const label = lessonSourceType === VIDEO_SOURCE_TYPES.YOUTUBE ? 'YouTube' : 'Vimeo';
+    const label =
+      lessonSourceType === VIDEO_SOURCE_TYPES.YOUTUBE
+        ? 'YouTube'
+        : parsedOtherDriveId
+          ? 'Google Drive'
+          : 'Vimeo';
     const timer = setTimeout(() => {
       probeRemoteVideoDuration(targetUrl, label);
     }, 450);
 
     return () => clearTimeout(timer);
+  });
+
+  interface YouTubePlayerInstance {
+    getDuration?: () => number;
+    destroy?: () => void;
+  }
+
+  interface YouTubeGlobalApi {
+    Player?: new (
+      element: HTMLIFrameElement,
+      options: {
+        events?: {
+          onReady?: (event: { target: YouTubePlayerInstance }) => void;
+          onError?: (event: { data: number }) => void;
+        };
+      }
+    ) => YouTubePlayerInstance;
+  }
+
+  let ytApiLoadPromise: Promise<YouTubeGlobalApi | null> | null = null;
+
+  function loadYouTubeIframeApi(): Promise<YouTubeGlobalApi | null> {
+    if (typeof window === 'undefined') return Promise.resolve(null);
+    const win = window as unknown as {
+      YT?: YouTubeGlobalApi;
+      onYouTubeIframeAPIReady?: () => void;
+    };
+    if (win.YT?.Player) return Promise.resolve(win.YT);
+    if (ytApiLoadPromise) return ytApiLoadPromise;
+
+    ytApiLoadPromise = new Promise((resolve) => {
+      const prevReady = win.onYouTubeIframeAPIReady;
+      win.onYouTubeIframeAPIReady = () => {
+        prevReady?.();
+        resolve(win.YT ?? null);
+      };
+      if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+        const script = document.createElement('script');
+        script.src = 'https://www.youtube.com/iframe_api';
+        script.async = true;
+        script.onerror = () => resolve(null);
+        document.head.appendChild(script);
+      }
+    });
+    return ytApiLoadPromise;
+  }
+
+  // Client-side YouTube IFrame API fallback: detects duration for Public/Unlisted videos even if VPS gets HTTP 429,
+  // and surfaces official YouTube error codes (100=private/missing, 101/150=embed disabled)
+  $effect(() => {
+    const videoId = parsedYouTubeId;
+    const iframeEl = ytIframeEl;
+    const _tick = youtubePreviewRefreshTick;
+    void _tick;
+    if (lessonSourceType !== VIDEO_SOURCE_TYPES.YOUTUBE || !videoId || !iframeEl) {
+      return;
+    }
+
+    let cancelled = false;
+    let player: YouTubePlayerInstance | null = null;
+
+    loadYouTubeIframeApi().then((yt) => {
+      if (cancelled || !yt?.Player || !iframeEl.isConnected) return;
+      try {
+        player = new yt.Player(iframeEl, {
+          events: {
+            onReady: (ev) => {
+              if (cancelled) return;
+              const seconds = Math.round(ev.target.getDuration?.() ?? 0);
+              if (seconds > 0) {
+                if (totalLessonDurationSeconds === 0 || durationSourceMode === 'auto') {
+                  applyDetectedDuration(seconds, 'YouTube');
+                }
+                if (youtubeWarningSource === 'player') {
+                  youtubeWarning = '';
+                  youtubeWarningSource = '';
+                  youtubeShowGuideCta = false;
+                }
+              }
+            },
+            onError: (ev) => {
+              if (cancelled || youtubeWarningSource === 'server') return;
+              const code = Number(ev.data);
+              if (code === 100) {
+                youtubeWarning = 'Video YouTube ini disetel ke Pribadi (Private).';
+                youtubeWarningSource = 'player';
+                youtubeShowGuideCta = true;
+                durationSourceMode = 'manual';
+                durationStatusNote =
+                  'Video YouTube berstatus Pribadi (Private). Klik panduan di atas untuk mengubah visibilitas.';
+              } else if (code === 101 || code === 150) {
+                youtubeWarning =
+                  'Video YouTube ini disetel ke Pribadi (Private) atau penyematan (embed) dinonaktifkan.';
+                youtubeWarningSource = 'player';
+                youtubeShowGuideCta = true;
+                durationSourceMode = 'manual';
+                durationStatusNote =
+                  'Durasi tidak dapat dideteksi karena video berstatus Pribadi (Private) atau embed diblokir.';
+              }
+            },
+          },
+        });
+      } catch {
+        // Ignore player attach errors when iframe is swapped rapidly
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      try {
+        player?.destroy?.();
+      } catch {
+        // Ignore teardown errors
+      }
+    };
   });
 
   async function refreshCourses() {
@@ -499,6 +794,9 @@
     courseError = '';
     courseFeedback = '';
     showCourseForm = true;
+    requestAnimationFrame(() => {
+      courseFormEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   }
 
   function startEditCourse(course: CourseDetail) {
@@ -667,19 +965,22 @@
     durationStatusNote = `Durasi otomatis dari ${sourceLabel}: ${formatDurationSeconds(safeSeconds)}`;
   }
 
-  function handleManualDurationInput() {
-    lessonHours = Math.max(0, Math.min(23, Math.floor(Number(lessonHours) || 0)));
-    lessonMinutes = Math.max(0, Math.min(59, Math.floor(Number(lessonMinutes) || 0)));
-    lessonSeconds = Math.max(0, Math.min(59, Math.floor(Number(lessonSeconds) || 0)));
-    durationSourceMode = 'manual';
-    durationStatusNote = 'Durasi disesuaikan secara manual.';
-  }
-
   function selectVideoSource(nextSource: VideoSourceType) {
-    if (uploadingVideo) return;
+    if (uploadingVideo || nextSource === lessonSourceType) return;
     lessonSourceType = nextSource;
     courseError = '';
+    youtubeWarning = '';
+    youtubeWarningSource = '';
+    youtubeShowGuideCta = false;
+    otherVideoWarning = '';
+    otherShowDriveGuideCta = false;
     otherPreviewFailed = false;
+    lessonHours = 0;
+    lessonMinutes = 0;
+    lessonSeconds = 0;
+    durationSourceMode = 'manual';
+    durationStatusNote = '';
+    lastProbedUrl = '';
   }
 
   function handleVideoFileSelect(event: Event) {
@@ -724,7 +1025,8 @@
     if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
       applyDetectedDuration(videoEl.duration, 'file video lokal');
     } else {
-      durationStatusNote = 'Durasi file tidak terbaca otomatis. Isi Jam, Menit, dan Detik secara manual.';
+      durationStatusNote =
+        'Durasi file video tidak terbaca otomatis. Pastikan file video valid (MP4/WebM/MOV).';
     }
   }
 
@@ -739,7 +1041,8 @@
   function handleOtherVideoError() {
     if (otherVideoUrlInput.trim()) {
       otherPreviewFailed = true;
-      durationStatusNote = 'Browser tidak dapat membaca metadata langsung dari tautan ini. Silakan isi durasi secara manual.';
+      durationStatusNote =
+        'Browser tidak dapat membaca metadata langsung dari tautan ini. Pastikan tautan mengarah ke video yang dapat diakses (YouTube, Google Drive, Vimeo, atau direct MP4/WebM).';
     }
   }
 
@@ -748,19 +1051,63 @@
     if (!cleanUrl) return;
     lastProbedUrl = cleanUrl;
     detectingDuration = true;
+    if (providerLabel === 'YouTube') {
+      youtubeWarning = '';
+      youtubeWarningSource = '';
+      youtubeShowGuideCta = false;
+    } else {
+      otherVideoWarning = '';
+      otherShowDriveGuideCta = false;
+    }
     durationStatusNote = `Mendeteksi durasi dari ${providerLabel}...`;
     try {
       const res = await fetch(`/api/media/video-meta?url=${encodeURIComponent(cleanUrl)}`);
       const data = await res.json();
+      if (providerLabel === 'YouTube' && typeof data.warningMessage === 'string' && data.warningMessage) {
+        youtubeWarning = data.warningMessage;
+        youtubeWarningSource = 'server';
+        youtubeShowGuideCta =
+          data.availability === 'private' || data.availability === 'embed_disabled';
+      } else if (
+        providerLabel === 'Google Drive' &&
+        typeof data.warningMessage === 'string' &&
+        data.warningMessage
+      ) {
+        otherVideoWarning = data.warningMessage;
+        otherShowDriveGuideCta = data.availability === 'restricted';
+      }
       if (res.ok && typeof data.durationSeconds === 'number' && data.durationSeconds > 0) {
         applyDetectedDuration(data.durationSeconds, providerLabel);
-      } else {
+      } else if (providerLabel === 'YouTube' && data.availability === 'private') {
         durationSourceMode = 'manual';
-        durationStatusNote = `Durasi ${providerLabel} tidak tersedia otomatis. Silakan isi Jam, Menit, dan Detik secara manual.`;
+        durationStatusNote =
+          'Video YouTube berstatus Pribadi (Private). Klik panduan di atas untuk mengubah visibilitas.';
+      } else if (providerLabel === 'YouTube' && data.availability === 'unavailable') {
+        durationSourceMode = 'manual';
+        durationStatusNote =
+          'Video YouTube tidak tersedia sehingga durasi tidak dapat dideteksi.';
+      } else if (providerLabel === 'Google Drive' && data.availability === 'restricted') {
+        durationSourceMode = 'manual';
+        durationStatusNote =
+          'File Google Drive masih dibatasi (Restricted). Klik panduan di atas untuk mengubah akses berbagi.';
+      } else if (
+        providerLabel === 'Google Drive' &&
+        (data.availability === 'unavailable' || data.availability === 'not_video')
+      ) {
+        durationSourceMode = 'manual';
+        durationStatusNote = 'Durasi tidak dapat dideteksi dari tautan Google Drive ini.';
+      } else if (durationSourceMode !== 'auto') {
+        durationSourceMode = 'manual';
+        durationStatusNote =
+          providerLabel === 'YouTube'
+            ? 'Durasi belum terbaca dari server; menunggu pemutar YouTube selesai memuat.'
+            : `Durasi ${providerLabel} belum dapat dideteksi otomatis. Periksa tautan atau klik Deteksi Durasi lagi.`;
       }
     } catch {
-      durationSourceMode = 'manual';
-      durationStatusNote = `Gagal mendeteksi durasi ${providerLabel}. Silakan isi Jam, Menit, dan Detik secara manual.`;
+      if (durationSourceMode !== 'auto') {
+        durationSourceMode = 'manual';
+        durationStatusNote = `Gagal mendeteksi durasi ${providerLabel}. Periksa koneksi lalu klik Deteksi Durasi lagi.`;
+      }
     } finally {
       detectingDuration = false;
     }
@@ -927,7 +1274,12 @@
     uploadedVideoUrl = '';
     uploadProgress = null;
     youtubeUrlInput = '';
+    youtubeWarning = '';
+    youtubeWarningSource = '';
+    youtubeShowGuideCta = false;
     otherVideoUrlInput = '';
+    otherVideoWarning = '';
+    otherShowDriveGuideCta = false;
     otherPreviewFailed = false;
     lessonHours = 0;
     lessonMinutes = 0;
@@ -974,7 +1326,7 @@
 
     if (totalLessonDurationSeconds < 1) {
       courseError =
-        'Durasi materi minimal 1 detik. Tunggu deteksi otomatis atau isi Jam, Menit, dan Detik.';
+        'Durasi video belum terdeteksi (minimal 1 detik). Pastikan video dapat diputar atau klik Deteksi Durasi terlebih dahulu.';
       return;
     }
 
@@ -1262,6 +1614,138 @@
     if (isOutside) {
       dialog.close();
     }
+  }
+
+  let cachedDisplayTransitionSupport: boolean | undefined;
+  function canTransitionDisplay(): boolean {
+    if (cachedDisplayTransitionSupport !== undefined) return cachedDisplayTransitionSupport;
+    if (
+      typeof window === 'undefined' ||
+      !window.CSS?.supports?.('transition-behavior', 'allow-discrete') ||
+      !document.body
+    ) {
+      return false;
+    }
+    const probe = document.createElement('div');
+    // Shorthand intentionally tests real allow-discrete display transitions (Firefox bug 1882408)
+    probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+    document.body.appendChild(probe);
+    getComputedStyle(probe).display;
+    probe.style.display = 'none';
+    cachedDisplayTransitionSupport = getComputedStyle(probe).display === 'block';
+    probe.remove();
+    return cachedDisplayTransitionSupport;
+  }
+
+  function supportsTopLayerExit(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean(window.CSS?.supports?.('overlay', 'auto')) &&
+      canTransitionDisplay()
+    );
+  }
+
+  function openVisibilityGuideDrawer(provider: 'youtube' | 'google-drive') {
+    if (!ytGuideDrawerEl) return;
+    ytGuideDrawerEl.removeAttribute('data-closing');
+    activeGuideProvider = provider;
+    ytGuideMediaView = 'video';
+    if (!ytGuideDrawerEl.open) {
+      ytGuideDrawerEl.showModal();
+    }
+    ytGuideDrawerOpen = true;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!prefersReducedMotion) {
+      requestAnimationFrame(() => {
+        if (!ytGuideVideoEl) return;
+        ytGuideVideoEl.currentTime = 0;
+        void ytGuideVideoEl.play().catch(() => {});
+      });
+    }
+  }
+
+  function showYouTubeGuideVideo() {
+    ytGuideMediaView = 'video';
+    requestAnimationFrame(() => {
+      if (!ytGuideVideoEl) return;
+      ytGuideVideoEl.currentTime = 0;
+      void ytGuideVideoEl.play().catch(() => {});
+    });
+  }
+
+  function selectYouTubeGuideStep(step: 1 | 2 | 3 | 4) {
+    ytGuideVideoEl?.pause();
+    ytGuideMediaView = step;
+  }
+
+  function replayYouTubeGuideVideo() {
+    if (!ytGuideVideoEl) return;
+    ytGuideVideoEl.currentTime = 0;
+    void ytGuideVideoEl.play().catch(() => {});
+  }
+
+  async function closeYouTubeGuideDrawer() {
+    if (!ytGuideDrawerEl || !ytGuideDrawerEl.open) {
+      ytGuideDrawerOpen = false;
+      return;
+    }
+    if (!supportsTopLayerExit()) {
+      ytGuideDrawerEl.setAttribute('data-closing', '');
+      const animations = ytGuideDrawerEl.getAnimations({ subtree: true });
+      if (animations.length > 0) {
+        await Promise.race([
+          Promise.allSettled(animations.map((anim) => anim.finished)),
+          new Promise((resolve) => setTimeout(resolve, 600)),
+        ]);
+      }
+      if (!ytGuideDrawerEl || !ytGuideDrawerEl.hasAttribute('data-closing')) return;
+      ytGuideDrawerEl.removeAttribute('data-closing');
+    }
+    ytGuideDrawerEl.close();
+  }
+
+  function handleYouTubeGuideCancel(event: Event) {
+    if (!event.cancelable) return;
+    if (!supportsTopLayerExit()) {
+      event.preventDefault();
+      void closeYouTubeGuideDrawer();
+    }
+  }
+
+  function handleYouTubeGuideClick(event: MouseEvent) {
+    if (!ytGuideDrawerEl || 'closedBy' in HTMLDialogElement.prototype) return;
+    if (event.target !== ytGuideDrawerEl) return;
+    const rect = ytGuideDrawerEl.getBoundingClientRect();
+    const insideContent =
+      rect.top <= event.clientY &&
+      event.clientY <= rect.top + rect.height &&
+      rect.left <= event.clientX &&
+      event.clientX <= rect.left + rect.width;
+    if (!insideContent) {
+      void closeYouTubeGuideDrawer();
+    }
+  }
+
+  function handleYouTubeGuideClose() {
+    ytGuideDrawerEl?.removeAttribute('data-closing');
+    ytGuideVideoEl?.pause();
+    ytGuideDrawerOpen = false;
+  }
+
+  async function retryDetectionFromGuideDrawer() {
+    const provider = activeGuideProvider;
+    await closeYouTubeGuideDrawer();
+    if (provider === 'google-drive') {
+      if (!parsedOtherDriveId) return;
+      otherPreviewRefreshTick += 1;
+      await probeRemoteVideoDuration(otherVideoUrlInput, 'Google Drive');
+      return;
+    }
+    if (!parsedYouTubeId) return;
+    youtubePreviewRefreshTick += 1;
+    await probeRemoteVideoDuration(youtubeUrlInput, 'YouTube');
   }
 
   async function openEmailPreview(orderId: number) {
@@ -1582,21 +2066,10 @@
           <h2>Kelola Pelatihan & Materi Video</h2>
           <p>Buat kelas gratis atau berbayar, lalu atur modul, video materi, dan pilihan Free Preview pada masing-masing video.</p>
         </div>
-        <button
-          type="button"
-          class="btn btn-accent"
-          onclick={openNewCourseForm}
-        >
-          <Icon name="plus-mark" size={17} />
-          {showCourseForm && editingCourseId === null ? 'Tutup Form Buat Kelas' : 'Buat Pelatihan Baru'}
-        </button>
       </div>
 
       {#if courseFeedback}
         <div class="alert alert-success" role="status" aria-live="polite">{courseFeedback}</div>
-      {/if}
-      {#if courseError}
-        <div class="alert alert-error" role="alert">{courseError}</div>
       {/if}
 
       {#if showCourseForm}
@@ -1785,8 +2258,20 @@
       <div class="courses-workspace">
         <div class="course-list-col">
           <h3>Daftar Pelatihan ({courses.length})</h3>
+          <button
+            type="button"
+            class="btn btn-accent course-list-create-btn"
+            onclick={openNewCourseForm}
+          >
+            <Icon name="plus-mark" size={17} />
+            <span>
+              {showCourseForm && editingCourseId === null
+                ? 'Tutup Form Buat Kelas'
+                : 'Buat Pelatihan Baru'}
+            </span>
+          </button>
           {#if courses.length === 0}
-            <p class="muted-note">Belum ada pelatihan. Buat pelatihan pertama Anda di atas.</p>
+            <p class="muted-note">Belum ada pelatihan. Klik Buat Pelatihan Baru di atas untuk memulai.</p>
           {:else}
             <ul class="manage-course-list">
               {#each courses as course (course.id)}
@@ -2125,18 +2610,33 @@
                             class="input mono"
                             placeholder="https://www.youtube.com/watch?v=... atau https://youtu.be/..."
                             bind:value={youtubeUrlInput}
+                            oninput={() => {
+                              youtubeWarning = '';
+                              youtubeWarningSource = '';
+                              youtubeShowGuideCta = false;
+                              if (durationSourceMode === 'auto') {
+                                lessonHours = 0;
+                                lessonMinutes = 0;
+                                lessonSeconds = 0;
+                                durationSourceMode = 'manual';
+                                durationStatusNote = '';
+                              }
+                            }}
                           />
                           <button
                             type="button"
                             class="btn btn-secondary btn-sm"
                             disabled={!parsedYouTubeId || detectingDuration}
-                            onclick={() => probeRemoteVideoDuration(youtubeUrlInput, 'YouTube')}
+                            onclick={() => {
+                              youtubePreviewRefreshTick += 1;
+                              probeRemoteVideoDuration(youtubeUrlInput, 'YouTube');
+                            }}
                           >
                             {detectingDuration ? 'Mendeteksi...' : 'Deteksi Durasi'}
                           </button>
                         </div>
                         <span class="field-hint">
-                          Mendukung tautan youtube.com/watch?v=..., youtu.be/..., youtube.com/shorts/..., maupun youtube.com/embed/...
+                          Mendukung youtube.com/watch?v=..., youtu.be/..., shorts/..., dan embed/.... Gunakan visibilitas <strong>Publik</strong> atau <strong>Tidak Publik (Unlisted)</strong> dengan penyematan aktif (video <strong>Pribadi / Private</strong> diblokir YouTube).
                         </span>
                       </div>
 
@@ -2145,15 +2645,37 @@
                           Format tautan YouTube belum dikenali. Pastikan tautan mengarah ke video YouTube yang valid.
                         </p>
                       {:else if parsedYouTubeId}
+                        {#if youtubeWarning}
+                          <div class="alert alert-error yt-warning-alert" role="alert">
+                            <p class="yt-warning-text">
+                              <span>{youtubeWarning}</span>
+                              {#if youtubeShowGuideCta}
+                                {' '}
+                                <button
+                                  type="button"
+                                  class="yt-guide-trigger"
+                                  aria-haspopup="dialog"
+                                  aria-controls="youtube-visibility-drawer"
+                                  aria-expanded={ytGuideDrawerOpen && activeGuideProvider === 'youtube'}
+                                  onclick={() => openVisibilityGuideDrawer('youtube')}
+                                >
+                                  <span>Ikuti langkah ini agar video terdeteksi</span>
+                                  <Icon name="arrow-right" size={14} />
+                                </button>
+                              {/if}
+                            </p>
+                          </div>
+                        {/if}
                         <div class="video-preview-card">
                           <div class="video-preview-head">
                             <strong>Pratinjau YouTube</strong>
                             <span class="mono cell-sub">ID: {parsedYouTubeId}</span>
                           </div>
                           <div class="video-preview-stage">
-                            {#key parsedYouTubeId}
+                            {#key `${parsedYouTubeId}-${youtubePreviewRefreshTick}`}
                               <iframe
-                                src={`https://www.youtube.com/embed/${parsedYouTubeId}`}
+                                bind:this={ytIframeEl}
+                                src={youtubeEmbedSrc}
                                 title="Pratinjau video YouTube"
                                 class="preview-embed-el"
                                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
@@ -2167,33 +2689,70 @@
                   {:else}
                     <div class="source-panel" role="tabpanel" aria-labelledby="vsrc-tab-other">
                       <div class="field">
-                        <label for="l-other-url">Tautan Video Lainnya (Direct MP4/WebM atau Vimeo)</label>
+                        <label for="l-other-url">Tautan Video Lainnya (Google Drive, Vimeo, atau Direct MP4/WebM)</label>
                         <div class="url-probe-row">
                           <input
                             id="l-other-url"
                             type="text"
                             class="input mono"
-                            placeholder="https://contoh.com/video/materi.mp4 atau https://vimeo.com/..."
+                            placeholder="https://drive.google.com/file/d/.../view, https://vimeo.com/..., atau https://.../materi.mp4"
                             bind:value={otherVideoUrlInput}
                             oninput={() => {
                               otherPreviewFailed = false;
+                              otherVideoWarning = '';
+                              otherShowDriveGuideCta = false;
+                              if (durationSourceMode === 'auto') {
+                                lessonHours = 0;
+                                lessonMinutes = 0;
+                                lessonSeconds = 0;
+                                durationSourceMode = 'manual';
+                                durationStatusNote = '';
+                              }
                             }}
                           />
-                          {#if parsedOtherVimeoId}
+                          {#if parsedOtherVimeoId || parsedOtherDriveId}
                             <button
                               type="button"
                               class="btn btn-secondary btn-sm"
                               disabled={detectingDuration}
-                              onclick={() => probeRemoteVideoDuration(otherVideoUrlInput, 'Vimeo')}
+                              onclick={() => {
+                                otherPreviewRefreshTick += 1;
+                                probeRemoteVideoDuration(
+                                  otherVideoUrlInput,
+                                  parsedOtherDriveId ? 'Google Drive' : 'Vimeo'
+                                );
+                              }}
                             >
                               {detectingDuration ? 'Mendeteksi...' : 'Deteksi Durasi'}
                             </button>
                           {/if}
                         </div>
                         <span class="field-hint">
-                          Tautan video langsung (MP4/WebM/MOV) dan Vimeo akan dibaca durasinya secara otomatis bila server sumber mengizinkan.
+                          Mendukung tautan <strong>Google Drive</strong> (akses "Siapa saja yang memiliki link"), Vimeo, dan video langsung (MP4/WebM/MOV). Durasi akan dibaca otomatis bila file dapat diakses.
                         </span>
                       </div>
+
+                      {#if otherVideoWarning}
+                        <div class="alert alert-error yt-warning-alert" role="alert">
+                          <p class="yt-warning-text">
+                            <span>{otherVideoWarning}</span>
+                            {#if otherShowDriveGuideCta}
+                              {' '}
+                              <button
+                                type="button"
+                                class="yt-guide-trigger"
+                                aria-haspopup="dialog"
+                                aria-controls="youtube-visibility-drawer"
+                                aria-expanded={ytGuideDrawerOpen && activeGuideProvider === 'google-drive'}
+                                onclick={() => openVisibilityGuideDrawer('google-drive')}
+                              >
+                                <span>Ikuti langkah ini agar video terdeteksi</span>
+                                <Icon name="arrow-right" size={14} />
+                              </button>
+                            {/if}
+                          </p>
+                        </div>
+                      {/if}
 
                       {#if parsedOtherVimeoId}
                         <div class="video-preview-card">
@@ -2207,6 +2766,24 @@
                                 src={`https://player.vimeo.com/video/${parsedOtherVimeoId}`}
                                 title="Pratinjau video Vimeo"
                                 class="preview-embed-el"
+                                allowfullscreen
+                              ></iframe>
+                            {/key}
+                          </div>
+                        </div>
+                      {:else if parsedOtherDriveId}
+                        <div class="video-preview-card">
+                          <div class="video-preview-head">
+                            <strong>Pratinjau Google Drive</strong>
+                            <span class="mono cell-sub">ID: {parsedOtherDriveId}</span>
+                          </div>
+                          <div class="video-preview-stage">
+                            {#key `${parsedOtherDriveId}-${otherPreviewRefreshTick}`}
+                              <iframe
+                                src={`https://drive.google.com/file/d/${parsedOtherDriveId}/preview`}
+                                title="Pratinjau video Google Drive"
+                                class="preview-embed-el"
+                                allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                                 allowfullscreen
                               ></iframe>
                             {/key}
@@ -2240,7 +2817,7 @@
                   {/if}
                 </div>
 
-                <!-- Automatic + Editable Exact Duration (Jam / Menit / Detik) -->
+                <!-- Automatic Read-Only Duration (Jam / Menit / Detik) -->
                 <div class="duration-box">
                   <div class="duration-box-head">
                     <div class="duration-title-wrap">
@@ -2253,10 +2830,10 @@
                     <span class="duration-mode-tag mono">
                       {#if detectingDuration}
                         Mendeteksi...
-                      {:else if durationSourceMode === 'auto'}
+                      {:else if totalLessonDurationSeconds > 0}
                         Otomatis
                       {:else}
-                        Manual
+                        Menunggu video
                       {/if}
                     </span>
                   </div>
@@ -2271,8 +2848,8 @@
                         max="23"
                         inputmode="numeric"
                         class="input mono"
-                        bind:value={lessonHours}
-                        oninput={handleManualDurationInput}
+                        value={lessonHours}
+                        disabled
                       />
                     </div>
                     <div class="field duration-field">
@@ -2284,8 +2861,8 @@
                         max="59"
                         inputmode="numeric"
                         class="input mono"
-                        bind:value={lessonMinutes}
-                        oninput={handleManualDurationInput}
+                        value={lessonMinutes}
+                        disabled
                       />
                     </div>
                     <div class="field duration-field">
@@ -2297,8 +2874,8 @@
                         max="59"
                         inputmode="numeric"
                         class="input mono"
-                        bind:value={lessonSeconds}
-                        oninput={handleManualDurationInput}
+                        value={lessonSeconds}
+                        disabled
                       />
                     </div>
                   </div>
@@ -2309,7 +2886,7 @@
                     </p>
                   {:else}
                     <p class="field-hint duration-note">
-                      Durasi akan terisi otomatis saat video dipilih atau tautan terdeteksi, dan tetap dapat disesuaikan hingga satuan detik.
+                      Durasi terisi otomatis dari file video atau tautan yang terdeteksi dan tidak dapat diubah manual.
                     </p>
                   {/if}
                 </div>
@@ -2324,6 +2901,10 @@
                     <input id="l-free-preview" type="checkbox" bind:checked={lessonIsFreePreview} />
                     <label for="l-free-preview">Tandai sebagai <strong>Free Preview</strong> (dapat ditonton gratis sebelum membeli)</label>
                   </div>
+                {/if}
+
+                {#if courseError}
+                  <div class="alert alert-error alert-mb-4" role="alert">{courseError}</div>
                 {/if}
 
                 <div class="lesson-builder-actions">
@@ -2875,6 +3456,188 @@
   {/if}
 </dialog>
 
+<dialog
+  id="youtube-visibility-drawer"
+  bind:this={ytGuideDrawerEl}
+  class="cendekia-drawer"
+  aria-labelledby="yt-guide-title"
+  {...({ closedby: 'any' } as Record<string, string>)}
+  oncancel={handleYouTubeGuideCancel}
+  onclose={handleYouTubeGuideClose}
+  onclick={handleYouTubeGuideClick}
+>
+  <div class="dialog-header yt-guide-header">
+    <div>
+      <span class="yt-guide-kicker mono">{activeGuideConfig.kicker}</span>
+      <h2 id="yt-guide-title" class="dialog-heading">
+        {activeGuideConfig.heading}
+      </h2>
+      <p class="cell-sub">
+        {activeGuideConfig.subtitleBefore}<strong>{activeGuideConfig.subtitleStrong}</strong>{activeGuideConfig.subtitleAfter}
+      </p>
+    </div>
+    <button
+      type="button"
+      class="btn btn-secondary btn-sm yt-guide-close-btn"
+      autofocus
+      onclick={closeYouTubeGuideDrawer}
+      aria-label="Tutup panel panduan visibilitas video"
+    >
+      <Icon name="close-mark" size={15} />
+      <span>Tutup</span>
+    </button>
+  </div>
+
+  <div class="dialog-body yt-guide-body">
+    <div class="yt-guide-cta-bar">
+      <div class="yt-sublinks">
+        {#each activeGuideConfig.secondaryLinks as link, idx (link.href)}
+          {#if idx > 0}
+            <span aria-hidden="true">·</span>
+          {/if}
+          <a
+            href={link.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="yt-inline-link"
+          >
+            {link.label}
+          </a>
+        {/each}
+      </div>
+    </div>
+
+    <div class="yt-stage-card">
+      <div class="yt-stage-toolbar">
+        <div class="yt-stage-tabs" role="tablist" aria-label="Pilih tampilan panduan visual">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={ytGuideMediaView === 'video'}
+            class="yt-stage-tab"
+            class:yt-stage-tab--active={ytGuideMediaView === 'video'}
+            onclick={showYouTubeGuideVideo}
+          >
+            <Icon name="play-frame" size={13} />
+            <span>Video</span>
+          </button>
+          {#each activeGuideConfig.steps as item (item.step)}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={ytGuideMediaView === item.step}
+              class="yt-stage-tab mono"
+              class:yt-stage-tab--active={ytGuideMediaView === item.step}
+              onclick={() => selectYouTubeGuideStep(item.step)}
+              aria-label={`Gambar langkah ${item.step}: ${item.title}`}
+            >
+              {item.step}
+            </button>
+          {/each}
+        </div>
+        {#if ytGuideMediaView === 'video'}
+          <button
+            type="button"
+            class="yt-replay-btn"
+            onclick={replayYouTubeGuideVideo}
+          >
+            <span>Putar Ulang</span>
+          </button>
+        {:else}
+          <span class="yt-stage-counter mono">Langkah {ytGuideMediaView} / {activeGuideConfig.steps.length}</span>
+        {/if}
+      </div>
+
+      <div class="yt-stage-viewport">
+        {#if ytGuideMediaView === 'video'}
+          {#key activeGuideConfig.videoSrc}
+            <video
+              bind:this={ytGuideVideoEl}
+              class="yt-guide-video"
+              src={activeGuideConfig.videoSrc}
+              poster={activeGuideConfig.posterSrc}
+              width={activeGuideConfig.videoWidth}
+              height={activeGuideConfig.videoHeight}
+              style={`aspect-ratio: ${activeGuideConfig.videoWidth} / ${activeGuideConfig.videoHeight};`}
+              loop
+              muted
+              playsinline
+              controls
+              preload="metadata"
+            >
+              <track kind="captions" />
+              Browser Anda tidak mendukung pemutaran video panduan ini.
+            </video>
+          {/key}
+        {:else if activeYtGuideStep}
+          <img
+            src={activeYtGuideStep.imageSrc}
+            alt={activeYtGuideStep.imageAlt}
+            class="yt-stage-img"
+            width="1120"
+            height="700"
+            decoding="async"
+          />
+        {/if}
+      </div>
+    </div>
+
+    <ol class="yt-step-list" aria-label="Langkah pengaturan akses video">
+      {#each activeGuideConfig.steps as item (item.step)}
+        <li>
+          <button
+            type="button"
+            class="yt-step-row"
+            class:yt-step-row--active={ytGuideMediaView === item.step}
+            aria-pressed={ytGuideMediaView === item.step}
+            onclick={() => selectYouTubeGuideStep(item.step)}
+          >
+            <span class="yt-step-badge mono" aria-hidden="true">{item.step}</span>
+            <span class="yt-step-copy">
+              <span class="yt-step-title">{item.title}</span>
+              <span class="yt-step-desc">{item.detail}</span>
+            </span>
+          </button>
+        </li>
+      {/each}
+    </ol>
+
+    <p class="yt-guide-footnote">
+      Ingin video tersimpan penuh di server kelas tanpa tautan eksternal? Gunakan tab <strong>Upload File</strong> (MP4, WebM, atau MOV).
+    </p>
+  </div>
+
+  <div class="dialog-footer yt-guide-footer">
+    <a
+      href={activeGuideConfig.primaryUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="btn btn-secondary btn-sm"
+    >
+      <Icon name="external-link" size={15} />
+      <span>{activeGuideConfig.footerOpenLabel}</span>
+    </a>
+    {#if activeGuideConfig.canRetry}
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        disabled={detectingDuration}
+        onclick={retryDetectionFromGuideDrawer}
+      >
+        {detectingDuration ? 'Mendeteksi...' : 'Coba Deteksi Ulang'}
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        onclick={closeYouTubeGuideDrawer}
+      >
+        Mengerti
+      </button>
+    {/if}
+  </div>
+</dialog>
+
 <style>
   .studio-shell {
     display: flex;
@@ -3159,6 +3922,11 @@
   .course-list-col h3 {
     font-size: 1.05rem;
     margin-block-end: 0.85rem;
+  }
+
+  .course-list-create-btn {
+    width: 100%;
+    margin-block-end: 0.75rem;
   }
 
   .manage-course-list {
@@ -3913,6 +4681,313 @@
   .dialog-heading {
     font-size: 1.15rem;
     line-height: 1.3;
+  }
+
+  .yt-warning-alert {
+    padding: 0.8rem 0.95rem;
+  }
+
+  .yt-warning-text {
+    margin: 0;
+    line-height: 1.55;
+  }
+
+  .yt-guide-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+    padding: 0.1rem 0.3rem;
+    margin-inline: -0.15rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    text-decoration-thickness: 1.5px;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .yt-guide-trigger:hover {
+    background-color: rgba(140, 36, 27, 0.12);
+  }
+
+  .yt-guide-header {
+    padding: 1.05rem 1.25rem;
+  }
+
+  .yt-guide-close-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .yt-guide-kicker {
+    display: inline-block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    color: var(--accent-terracotta);
+    margin-block-end: 0.2rem;
+  }
+
+  .yt-guide-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.95rem;
+    padding: 1.05rem 1.25rem;
+  }
+
+  .yt-guide-body > * {
+    flex-shrink: 0;
+  }
+
+  .yt-guide-cta-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .yt-quick-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.7rem 0.9rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--surface-teal);
+    background-color: var(--surface-teal);
+    color: var(--ink-on-teal);
+    transition:
+      border-color var(--dur-fast) var(--ease-editorial),
+      background-color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .yt-quick-link--primary:hover {
+    background-color: var(--surface-teal-deep);
+    border-color: var(--surface-teal-deep);
+  }
+
+  .yt-quick-link :global(svg) {
+    flex-shrink: 0;
+  }
+
+  .yt-sublinks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+  }
+
+  .yt-inline-link {
+    color: var(--accent-terracotta);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+  }
+
+  .yt-inline-link:hover {
+    color: var(--accent-terracotta-hover);
+  }
+
+  .yt-stage-card {
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background-color: var(--surface-white);
+    overflow: hidden;
+  }
+
+  .yt-stage-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.5rem 0.65rem;
+    background-color: var(--surface-parchment);
+    border-block-end: 1px solid var(--border-hairline);
+  }
+
+  .yt-stage-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .yt-stage-tab {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.3rem;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0.25rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-secondary);
+    font: inherit;
+    font-size: var(--text-xs);
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-editorial),
+      color var(--dur-fast) var(--ease-editorial),
+      border-color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .yt-stage-tab:hover {
+    background-color: rgba(15, 61, 62, 0.08);
+    color: var(--ink-primary);
+  }
+
+  .yt-stage-tab--active {
+    background-color: var(--surface-teal);
+    color: var(--ink-on-teal);
+  }
+
+  .yt-stage-tab--active:hover {
+    background-color: var(--surface-teal);
+    color: var(--ink-on-teal);
+  }
+
+  .yt-stage-counter {
+    font-size: 0.72rem;
+    color: var(--ink-secondary);
+    font-weight: 600;
+  }
+
+  .yt-replay-btn {
+    min-height: 32px;
+    padding: 0.2rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background-color: var(--surface-paper);
+    color: var(--ink-primary);
+    font: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition:
+      border-color var(--dur-fast) var(--ease-editorial),
+      background-color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .yt-replay-btn:hover {
+    border-color: var(--surface-teal);
+    background-color: var(--surface-teal-soft);
+  }
+
+  .yt-stage-viewport {
+    width: 100%;
+    background-color: var(--surface-white);
+  }
+
+  .yt-guide-video {
+    display: block;
+    width: 100%;
+    height: auto;
+    object-fit: contain;
+    background-color: #ffffff;
+  }
+
+  .yt-stage-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1120 / 700;
+    object-fit: contain;
+  }
+
+  .yt-step-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+
+  .yt-step-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1.65rem minmax(0, 1fr);
+    gap: 0.7rem;
+    align-items: start;
+    text-align: left;
+    padding: 0.65rem 0.75rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-hairline);
+    background-color: var(--surface-canvas);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    transition:
+      border-color var(--dur-fast) var(--ease-editorial),
+      background-color var(--dur-fast) var(--ease-editorial);
+  }
+
+  .yt-step-row:hover {
+    border-color: var(--border-strong);
+    background-color: var(--surface-parchment);
+  }
+
+  .yt-step-row--active {
+    border-color: var(--surface-teal);
+    background-color: var(--surface-teal-soft);
+  }
+
+  .yt-step-badge {
+    display: grid;
+    place-items: center;
+    width: 1.65rem;
+    height: 1.65rem;
+    border-radius: var(--radius-sm);
+    background-color: var(--surface-teal);
+    color: var(--ink-on-teal);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    margin-block-start: 0.08rem;
+  }
+
+  .yt-step-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.16rem;
+    min-width: 0;
+  }
+
+  .yt-step-title {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--ink-primary);
+    line-height: 1.35;
+  }
+
+  .yt-step-desc {
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    line-height: 1.48;
+  }
+
+  .yt-guide-footnote {
+    margin: 0;
+    padding-block-start: 0.25rem;
+    font-size: var(--text-xs);
+    color: var(--ink-secondary);
+    line-height: 1.5;
+  }
+
+  .yt-guide-footnote strong {
+    color: var(--ink-primary);
+  }
+
+  .yt-guide-footer {
+    justify-content: space-between;
+    padding: 0.9rem 1.25rem;
   }
 
   .email-modal-iframe {

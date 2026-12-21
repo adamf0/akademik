@@ -160,10 +160,245 @@ export function parseVimeoVideoId(rawUrl: string): string | null {
   }
 }
 
+const GOOGLE_DRIVE_FILE_ID_PATTERN = /^[A-Za-z0-9_-]{10,100}$/;
+
+export function parseGoogleDriveFileId(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    if (host !== 'drive.google.com' && host !== 'drive.usercontent.google.com') {
+      return null;
+    }
+
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    // Matches /file/d/<ID>/... and /file/u/<n>/d/<ID>/...
+    const dIndex = segments.indexOf('d');
+    if (
+      segments[0] === 'file' &&
+      dIndex >= 1 &&
+      segments[dIndex + 1] &&
+      GOOGLE_DRIVE_FILE_ID_PATTERN.test(segments[dIndex + 1])
+    ) {
+      return segments[dIndex + 1];
+    }
+
+    // Matches /open?id=<ID>, /uc?id=<ID>, and /download?id=<ID>
+    const queryId = parsed.searchParams.get('id')?.trim() ?? '';
+    if (
+      (segments[0] === 'open' || segments[0] === 'uc' || segments[0] === 'download') &&
+      GOOGLE_DRIVE_FILE_ID_PATTERN.test(queryId)
+    ) {
+      return queryId;
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export type GoogleDriveAvailability =
+  | 'ok'
+  | 'restricted'
+  | 'unavailable'
+  | 'not_video'
+  | 'unknown';
+
+export interface GoogleDrivePreviewMetadata {
+  availability: GoogleDriveAvailability;
+  warningMessage: string | null;
+}
+
+export function parseGoogleDrivePreviewMetadata(
+  html: string,
+  finalUrl: string,
+  status: number
+): GoogleDrivePreviewMetadata {
+  if (status === 404) {
+    return {
+      availability: 'unavailable',
+      warningMessage: 'File Google Drive tidak ditemukan atau sudah dihapus.',
+    };
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    /^https?:\/\/accounts\.google\.com\//i.test(finalUrl)
+  ) {
+    return {
+      availability: 'restricted',
+      warningMessage: 'File Google Drive ini masih dibatasi (Restricted).',
+    };
+  }
+
+  if (status >= 200 && status < 300) {
+    const mimeMatch = /"docs-dm"\s*:\s*"([^"]+)"/.exec(html);
+    if (mimeMatch) {
+      const mime = mimeMatch[1].toLowerCase();
+      if (!mime.startsWith('video/') && mime !== 'application/octet-stream') {
+        return {
+          availability: 'not_video',
+          warningMessage: 'Tautan Google Drive ini bukan file video.',
+        };
+      }
+    }
+
+    if (html.includes('itemJson:') || /"docs-dm"\s*:\s*"video\//i.test(html)) {
+      return { availability: 'ok', warningMessage: null };
+    }
+  }
+
+  return { availability: 'unknown', warningMessage: null };
+}
+
+export function parseMp4DurationSeconds(bytes: Uint8Array): number | null {
+  if (bytes.byteLength < 32) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const limit = bytes.byteLength - 24;
+
+  for (let pos = 4; pos <= limit; pos += 1) {
+    if (
+      bytes[pos] !== 0x6d || // 'm'
+      bytes[pos + 1] !== 0x76 || // 'v'
+      bytes[pos + 2] !== 0x68 || // 'h'
+      bytes[pos + 3] !== 0x64 // 'd'
+    ) {
+      continue;
+    }
+
+    const boxSize = view.getUint32(pos - 4, false);
+    const version = bytes[pos + 4];
+    const flags = (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7];
+    if (flags !== 0 || boxSize < 96 || boxSize > 256) continue;
+
+    let timescale = 0;
+    let duration = 0;
+    if (version === 0 && pos + 24 <= bytes.byteLength) {
+      timescale = view.getUint32(pos + 16, false);
+      duration = view.getUint32(pos + 20, false);
+    } else if (version === 1 && pos + 36 <= bytes.byteLength) {
+      timescale = view.getUint32(pos + 24, false);
+      const hi = view.getUint32(pos + 28, false);
+      const lo = view.getUint32(pos + 32, false);
+      duration = hi * 4294967296 + lo;
+    } else {
+      continue;
+    }
+
+    if (timescale > 0 && timescale <= 10_000_000 && duration > 0) {
+      const seconds = Math.round(duration / timescale);
+      if (seconds >= 1 && seconds <= 86400 * 7) {
+        return seconds;
+      }
+    }
+  }
+
+  return null;
+}
+
+export type YouTubeAvailability =
+  | 'ok'
+  | 'private'
+  | 'embed_disabled'
+  | 'unavailable'
+  | 'unknown';
+
+export interface YouTubeWatchMetadata {
+  durationSeconds: number | null;
+  availability: YouTubeAvailability;
+  isUnlisted: boolean;
+  warningMessage: string | null;
+}
+
+export function parseYouTubeWatchMetadata(html: string): YouTubeWatchMetadata {
+  let durationSeconds: number | null = null;
+
+  const lengthMatch = /"lengthSeconds"\s*:\s*"(\d+)"/.exec(html);
+  if (lengthMatch) {
+    const parsed = Number.parseInt(lengthMatch[1], 10);
+    if (Number.isFinite(parsed) && parsed > 0) durationSeconds = parsed;
+  }
+
+  if (durationSeconds === null) {
+    const approxMsMatch = /"approxDurationMs"\s*:\s*"(\d+)"/.exec(html);
+    if (approxMsMatch) {
+      const ms = Number.parseInt(approxMsMatch[1], 10);
+      if (Number.isFinite(ms) && ms > 0) durationSeconds = Math.round(ms / 1000);
+    }
+  }
+
+  if (durationSeconds === null) {
+    const metaDurationMatch =
+      /<meta\s+itemprop=["']duration["']\s+content=["'](PT[^"']+)["']/i.exec(html);
+    if (metaDurationMatch) {
+      durationSeconds = parseIso8601DurationSeconds(metaDurationMatch[1]);
+    }
+  }
+
+  const isUnlisted = /"isUnlisted"\s*:\s*true\b/.test(html);
+  const psSnippetMatch = /"playabilityStatus"\s*:\s*\{[\s\S]{0,700}/.exec(html);
+  const psSnippet = psSnippetMatch ? psSnippetMatch[0] : '';
+  const statusMatch = /"status"\s*:\s*"([A-Z_]+)"/.exec(psSnippet);
+  const status = statusMatch ? statusMatch[1] : null;
+  const reasonMatch = /"reason"\s*:\s*"([^"]+)"/.exec(psSnippet);
+  const reasonText = reasonMatch ? reasonMatch[1] : '';
+  const embedDisabled = /"playableInEmbed"\s*:\s*false\b/.test(psSnippet);
+
+  if (
+    status === 'LOGIN_REQUIRED' &&
+    (/private/i.test(reasonText) || /private video/i.test(psSnippet))
+  ) {
+    return {
+      durationSeconds: null,
+      availability: 'private',
+      isUnlisted: false,
+      warningMessage: 'Video YouTube ini disetel ke Pribadi (Private).',
+    };
+  }
+
+  if (embedDisabled) {
+    return {
+      durationSeconds,
+      availability: 'embed_disabled',
+      isUnlisted,
+      warningMessage: 'Penyematan (embed) video YouTube ini dinonaktifkan.',
+    };
+  }
+
+  if (status === 'ERROR' || status === 'UNPLAYABLE') {
+    return {
+      durationSeconds: null,
+      availability: 'unavailable',
+      isUnlisted,
+      warningMessage: 'Video YouTube ini tidak tersedia atau telah dihapus.',
+    };
+  }
+
+  if (status === 'OK') {
+    return {
+      durationSeconds,
+      availability: 'ok',
+      isUnlisted,
+      warningMessage: null,
+    };
+  }
+
+  return {
+    durationSeconds,
+    availability: 'unknown',
+    isUnlisted,
+    warningMessage: null,
+  };
+}
+
 export interface PlayableVideoDescriptor {
   kind: 'embed' | 'direct';
   url: string;
-  provider: 'youtube' | 'vimeo' | 'direct';
+  provider: 'youtube' | 'vimeo' | 'google-drive' | 'direct';
 }
 
 export function resolvePlayableVideo(rawUrl: string): PlayableVideoDescriptor {
@@ -182,6 +417,14 @@ export function resolvePlayableVideo(rawUrl: string): PlayableVideoDescriptor {
       kind: 'embed',
       url: `https://player.vimeo.com/video/${vimeoId}`,
       provider: 'vimeo',
+    };
+  }
+  const driveId = parseGoogleDriveFileId(trimmed);
+  if (driveId) {
+    return {
+      kind: 'embed',
+      url: `https://drive.google.com/file/d/${driveId}/preview`,
+      provider: 'google-drive',
     };
   }
   return {

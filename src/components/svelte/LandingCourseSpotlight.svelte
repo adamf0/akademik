@@ -222,7 +222,7 @@
               <p class="stage-creator">{activeCourse.creatorName}</p>
               <h3 class="stage-course-title">{activeCourse.title}</h3>
             </div>
-            <div class="stage-price-block">
+            <!-- <div class="stage-price-block">
               <span class="stage-price-kicker">
                 {activeCourse.pricingType === PRICING_TYPES.FREE ? 'Akses' : 'Biaya'}
               </span>
@@ -231,7 +231,7 @@
                   ? 'Gratis'
                   : formatRupiah(activeCourse.priceIdr)}
               </strong>
-            </div>
+            </div> -->
           </div>
 
           <div class="stage-telemetry-row">
@@ -666,7 +666,7 @@
   .stage-title-price {
     display: flex;
     align-items: flex-end;
-    justify-content: space-between;
+    /* justify-content: space-between; */
     gap: 1.25rem;
     padding-block-end: 1.15rem;
     border-block-end: 1px solid rgba(247, 244, 238, 0.2);
