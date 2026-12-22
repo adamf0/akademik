@@ -461,9 +461,21 @@ export function buildRobotsTxt(origin: string): string {
     'Google-Extended',
   ];
 
+  const blockedArchivers = [
+    'ia_archiver',
+    'archive.org_bot',
+    'heritrix',
+    'archive.today',
+    'CCBot',
+    'HTTrack',
+    'WebCopier',
+    'SiteSucker',
+  ];
+
   const sections = [
     ['User-agent: *', 'Allow: /', ...disallowLines].join('\n'),
     ...aiCrawlers.map((bot) => [`User-agent: ${bot}`, 'Allow: /', ...disallowLines].join('\n')),
+    ...blockedArchivers.map((bot) => [`User-agent: ${bot}`, 'Disallow: /'].join('\n')),
     `Sitemap: ${sitemapUrl}`,
   ];
 

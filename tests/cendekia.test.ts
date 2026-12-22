@@ -89,6 +89,11 @@ import {
   toIso8601Duration,
 } from '../src/shared/utils/seoGeo';
 import {
+  obfuscateClientCssMarkers,
+  obfuscateClientJsMarkers,
+  obfuscateHtmlStackMarkers,
+} from '../src/shared/utils/stackStealth';
+import {
   DEFAULT_COURSE_THUMBNAIL,
   EMAIL_DELIVERY_STATUSES,
   INDONESIAN_BANKS,
@@ -2006,6 +2011,9 @@ describe('Dynamic XML Sitemap & SEO/GEO Metadata Builders', () => {
     assert.ok(robots.includes('Disallow: /studio'));
     assert.ok(robots.includes('User-agent: GPTBot'));
     assert.ok(robots.includes('User-agent: PerplexityBot'));
+    assert.ok(robots.includes('User-agent: ia_archiver\nDisallow: /'));
+    assert.ok(robots.includes('User-agent: archive.org_bot\nDisallow: /'));
+    assert.ok(robots.includes('User-agent: CCBot\nDisallow: /'));
   });
 
   it('builds grounded SEO & GEO descriptions and safe JSON-LD for /pelatihan/* and /belajar/*', () => {
@@ -2018,7 +2026,7 @@ describe('Dynamic XML Sitemap & SEO/GEO Metadata Builders', () => {
     assert.ok(detailSeo.geoDescription.includes('10%'));
     assert.ok(detailSeo.geoDescription.includes('110.000'));
     assert.equal(detailSeo.canonicalUrl, 'https://akademicendekia.com/pelatihan/publikasi-sinta-2026');
-    assert.ok(detailSeo.robots.startsWith('index, follow'));
+    assert.ok(detailSeo.robots.includes('index, follow, noarchive'));
     assert.ok(detailSeo.geoKeyFacts.length >= 6);
     assert.equal(detailSeo.geoFaqItems.length, 4);
     assert.equal(detailSeo.jsonLd.length, 3);
@@ -2043,7 +2051,7 @@ describe('Dynamic XML Sitemap & SEO/GEO Metadata Builders', () => {
     assert.ok(serializedClassroomLd.includes('\\u003cRiset\\u003e'));
 
     const archivedSeo = buildCourseDetailSeoGeo(sampleDeletedCourse, origin);
-    assert.equal(archivedSeo.robots, 'noindex, nofollow');
+    assert.equal(archivedSeo.robots, 'noindex, nofollow, noarchive');
 
     const landingSeo = buildLandingSeoGeo(origin, [samplePaidCourse], [
       { question: 'Apakah ada sertifikat?', answer: 'Ya, sertifikat resmi berkode unik.' },
@@ -2051,5 +2059,30 @@ describe('Dynamic XML Sitemap & SEO/GEO Metadata Builders', () => {
     assert.equal(landingSeo.canonicalUrl, origin);
     assert.equal(landingSeo.jsonLd.length, 4);
     assert.ok(!serializeJsonLd({ x: '</script><script>alert(1)</script>' }).includes('</script>'));
+  });
+
+  it('obfuscates Astro and Svelte public runtime markers consistently across HTML, CSS, and JS', () => {
+    const rawHtml =
+      '<style>astro-island,astro-slot,astro-static-slot{display:contents}</style>' +
+      '<script>(self.Astro||(self.Astro={})).load=e;window.dispatchEvent(new Event("astro:load"));if(Astro[c]===void 0){window.addEventListener(`astro:${c}`,fn)}</script>' +
+      '<section data-astro-cid-3ef6ksr2><astro-island ssr><template data-astro-template></template></astro-island></section>';
+    const cleanHtml = obfuscateHtmlStackMarkers(rawHtml);
+    assert.ok(!/astro/i.test(cleanHtml));
+    assert.ok(cleanHtml.includes('<ui-island ssr>'));
+    assert.ok(cleanHtml.includes('data-c-3ef6ksr2'));
+    assert.ok(cleanHtml.includes('self.__UI__'));
+    assert.ok(cleanHtml.includes('__UI__[c]'));
+
+    const cleanCss = obfuscateClientCssMarkers('.hero[data-astro-cid-3ef6ksr2]{color:red}');
+    assert.equal(cleanCss, '.hero[data-c-3ef6ksr2]{color:red}');
+
+    const cleanJs = obfuscateClientJsMarkers(
+      '((globalThis.__svelte??={}).v??=new Set).add(5);e.addEventListener("astro:unmount",fn);`<astro-slot>${x}</astro-slot>`;createPolicy("svelte-trusted-html",{createHTML:e=>e});throw new Error("https://svelte.dev/e/hydration_failed")'
+    );
+    assert.ok(!/svelte|astro/i.test(cleanJs));
+    assert.ok(cleanJs.includes('globalThis.__ui_rt'));
+    assert.ok(cleanJs.includes('ui-trusted-html'));
+    assert.ok(cleanJs.includes('ui:unmount'));
+    assert.ok(cleanJs.includes('<ui-slot>'));
   });
 });

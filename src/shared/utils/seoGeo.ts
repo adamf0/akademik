@@ -409,8 +409,8 @@ export function buildCourseDetailSeoGeo(
     author: creatorAttribution,
     canonicalUrl,
     robots: isIndexable
-      ? 'index, follow, max-image-preview:large, max-video-preview:-1'
-      : 'noindex, nofollow',
+      ? 'index, follow, noarchive, max-image-preview:large, max-video-preview:-1'
+      : 'noindex, nofollow, noarchive',
     ogType: 'website',
     ogImage,
     ogImageAlt: `Sampul pelatihan ${course.title} oleh ${course.creatorName}`,
@@ -569,8 +569,8 @@ export function buildClassroomSeoGeo(
     author: creatorAttribution,
     canonicalUrl,
     robots: isIndexable
-      ? 'index, follow, max-image-preview:large, max-video-preview:-1'
-      : 'noindex, nofollow',
+      ? 'index, follow, noarchive, max-image-preview:large, max-video-preview:-1'
+      : 'noindex, nofollow, noarchive',
     ogType: 'video.other',
     ogImage,
     ogImageAlt: `Ruang belajar video ${course.title} di ${BRAND_NAME}`,
@@ -643,7 +643,7 @@ export function buildLandingSeoGeo(
       'Akademi Cendekia, Cendekia, pelatihan video online, kursus online bersertifikat, pelatihan dosen mahasiswa, belajar mandiri video Indonesia',
     author: BRAND_NAME,
     canonicalUrl: origin,
-    robots: 'index, follow, max-image-preview:large, max-video-preview:-1',
+    robots: 'index, follow, noarchive, max-image-preview:large, max-video-preview:-1',
     ogType: 'website',
     ogImage,
     ogImageAlt: 'Akademi Cendekia platform pelatihan video terstruktur',

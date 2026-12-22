@@ -7,9 +7,11 @@ import {
 } from '@/shared/constants/platform';
 import { verifySessionToken } from '@/shared/infrastructure/security';
 import { canManageCourses } from '@/modules/auth/domain/User';
+import { obfuscateHtmlStackMarkers } from '@/shared/utils/stackStealth';
 
-function applySecurityHeaders(response: Response): Response {
-  const headers = response.headers;
+async function finalizeResponse(response: Response): Promise<Response> {
+  const headers = new Headers(response.headers);
+  headers.delete('X-Powered-By');
   if (!headers.has('X-Content-Type-Options')) {
     headers.set('X-Content-Type-Options', 'nosniff');
   }
@@ -22,7 +24,27 @@ function applySecurityHeaders(response: Response): Response {
   if (!headers.has('Permissions-Policy')) {
     headers.set('Permissions-Policy', 'camera=(), geolocation=(), microphone=()');
   }
-  return response;
+
+  const contentType = headers.get('content-type') || '';
+  if (contentType.includes('text/html') && !headers.has('X-Robots-Tag')) {
+    headers.set('X-Robots-Tag', 'noarchive');
+  }
+  if (!import.meta.env.DEV && contentType.includes('text/html') && response.body) {
+    const originalHtml = await response.text();
+    const cleanedHtml = obfuscateHtmlStackMarkers(originalHtml);
+    headers.delete('content-length');
+    return new Response(cleanedHtml, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
+
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {
@@ -32,7 +54,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   if (!user || !canManageCourses(user.role)) {
     context.locals.workspaceMode = WORKSPACE_MODES.LEARNER;
-    return applySecurityHeaders(await next());
+    return finalizeResponse(await next());
   }
 
   const pathname = context.url.pathname;
@@ -59,5 +81,5 @@ export const onRequest = defineMiddleware(async (context, next) => {
     });
   }
 
-  return applySecurityHeaders(await next());
+  return finalizeResponse(await next());
 });
