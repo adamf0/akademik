@@ -20,6 +20,7 @@ import { formatW3cDate, resolveAbsoluteUrl } from '@/shared/utils/sitemapXml';
 
 export const BRAND_NAME = 'Akademi Cendekia';
 export const DEFAULT_SITE_OG_IMAGE = '/images/illustrations/hero-learner-hexagon.jpg';
+export const ORGANIZATION_LOGO_PATH = '/android-chrome-512x512.png';
 
 export interface GeoFactItem {
   label: string;
@@ -85,7 +86,9 @@ export function truncateAtWord(rawText: string, maxLength: number): string {
 }
 
 function buildOrganizationNode(origin: string): Record<string, unknown> {
-  const logoUrl = resolveAbsoluteUrl(DEFAULT_SITE_OG_IMAGE, origin) ?? `${origin}${DEFAULT_SITE_OG_IMAGE}`;
+  const logoUrl =
+    resolveAbsoluteUrl(ORGANIZATION_LOGO_PATH, origin) ??
+    `${origin}${ORGANIZATION_LOGO_PATH}`;
   return {
     '@type': 'Organization',
     name: BRAND_NAME,
