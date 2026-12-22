@@ -20,7 +20,11 @@ if (!certificate) {
 }
 ---
 
-<BaseLayout title={`Sertifikat ${certificate.recipientName}`}>
+<BaseLayout
+  title={`Sertifikat ${certificate.recipientName}`}
+  description={`Verifikasi sertifikat kelulusan pelatihan ${certificate.courseTitle} di Akademi Cendekia.`}
+  robots="noindex, nofollow"
+>
   <section class="cert-section">
     <div class="container arch-frame cert-inner">
       <CertificateView client:load certificate={certificate} />

@@ -24,6 +24,7 @@ import {
   GetCreatorBankAccountHandler,
   ListCreatorBankAccountsHandler,
   ListManageableCoursesHandler,
+  ListPublishedCourseDetailsHandler,
   ListPublishedCoursesHandler,
 } from '@/modules/course/application/CourseQueries';
 
@@ -95,6 +96,10 @@ export function registerCourseModule(mediator: Mediator, db: Pool): void {
   mediator.registerHandler(
     COURSE_QUERY_TYPES.LIST_PUBLISHED,
     new ListPublishedCoursesHandler(courseRepository)
+  );
+  mediator.registerHandler(
+    COURSE_QUERY_TYPES.LIST_PUBLISHED_DETAILS,
+    new ListPublishedCourseDetailsHandler(courseRepository)
   );
   mediator.registerHandler(
     COURSE_QUERY_TYPES.GET_DETAIL_BY_SLUG,

@@ -14,7 +14,10 @@ const redirectTo =
   rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
 ---
 
-<BaseLayout title="Daftar Akun">
+<BaseLayout
+  title="Daftar Akun"
+  description="Buat akun peserta atau Creator di Akademi Cendekia untuk mengakses pelatihan video mandiri terstruktur dan sertifikat resmi."
+>
   <AuthForm
     client:load
     mode="register"

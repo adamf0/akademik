@@ -13,6 +13,9 @@ const redirectTo =
   rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '';
 ---
 
-<BaseLayout title="Masuk Akun">
+<BaseLayout
+  title="Masuk Akun"
+  description="Masuk ke akun Akademi Cendekia untuk melanjutkan pelatihan video, memantau progres belajar, atau mengelola Studio Creator."
+>
   <AuthForm client:load mode="login" redirectTo={redirectTo} />
 </BaseLayout>

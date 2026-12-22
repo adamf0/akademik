@@ -15,6 +15,8 @@ import {
 } from '@/shared/constants/platform';
 import { formatDurationSeconds } from '@/shared/utils/formatters';
 import { lessonSummaryToPlainText } from '@/shared/utils/sanitizeLessonHtml';
+import { buildCourseDetailSeoGeo } from '@/shared/utils/seoGeo';
+import { resolveSiteOrigin } from '@/shared/utils/sitemapXml';
 
 const slug = Astro.params.slug || '';
 const user = Astro.locals.user;
@@ -33,11 +35,22 @@ if (!state) {
 
 const { course, enrollment, pendingOrder, isOwnerOrAdmin } = state;
 const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
+const siteOrigin = resolveSiteOrigin(Astro.url);
+const seoGeo = buildCourseDetailSeoGeo(course, siteOrigin);
 ---
 
 <BaseLayout
-  title={course.title}
-  description={course.subtitle}
+  title={seoGeo.title}
+  description={seoGeo.seoDescription}
+  geoDescription={seoGeo.geoDescription}
+  keywords={seoGeo.keywords}
+  author={seoGeo.author}
+  canonicalUrl={seoGeo.canonicalUrl}
+  robots={seoGeo.robots}
+  ogType={seoGeo.ogType}
+  ogImage={seoGeo.ogImage}
+  ogImageAlt={seoGeo.ogImageAlt}
+  jsonLd={seoGeo.jsonLd}
   preloadImages={[{ href: course.thumbnailUrl, priority: 'high' }]}
 >
   <section class="detail-hero arch-section">
@@ -219,6 +232,29 @@ const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
               ))}
             </div>
           )}
+        </section>
+
+        <section class="content-block geo-summary-block" aria-labelledby="geo-summary-heading">
+          <h2 id="geo-summary-heading">Ringkasan Pelatihan &amp; Tanya Jawab</h2>
+          <p class="geo-summary-lead">{seoGeo.geoDescription}</p>
+
+          <dl class="geo-facts-grid">
+            {seoGeo.geoKeyFacts.map((fact) => (
+              <div class="geo-fact-card">
+                <dt>{fact.label}</dt>
+                <dd>{fact.value}</dd>
+              </div>
+            ))}
+          </dl>
+
+          <div class="course-faq-list">
+            {seoGeo.geoFaqItems.map((item, idx) => (
+              <details class="course-faq-item" open={idx === 0}>
+                <summary>{item.question}</summary>
+                <p>{item.answer}</p>
+              </details>
+            ))}
+          </div>
         </section>
       </div>
     </div>
@@ -476,6 +512,72 @@ const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
     color: var(--ink-secondary);
   }
 
+  .geo-summary-lead {
+    color: var(--ink-secondary);
+    line-height: 1.65;
+    max-width: 68ch;
+    margin-block-end: 1.25rem;
+  }
+
+  .geo-facts-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin: 0 0 1.4rem;
+  }
+
+  .geo-fact-card {
+    padding: 0.85rem 1rem;
+    background-color: var(--surface-paper);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+  }
+
+  .geo-fact-card dt {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-secondary);
+    margin-block-end: 0.25rem;
+  }
+
+  .geo-fact-card dd {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ink-primary);
+    line-height: 1.45;
+  }
+
+  .course-faq-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .course-faq-item {
+    background-color: var(--surface-paper);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    padding: 0.9rem 1.1rem;
+  }
+
+  .course-faq-item summary {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--ink-primary);
+    cursor: pointer;
+    line-height: 1.45;
+  }
+
+  .course-faq-item p {
+    margin: 0.6rem 0 0;
+    font-size: var(--text-sm);
+    color: var(--ink-secondary);
+    line-height: 1.6;
+  }
+
   @media (max-width: 960px) {
     .detail-hero-grid {
       grid-template-columns: 1fr;
@@ -487,6 +589,10 @@ const isEnrolled = Boolean(enrollment) || isOwnerOrAdmin;
   }
 
   @media (max-width: 640px) {
+    .geo-facts-grid {
+      grid-template-columns: 1fr;
+    }
+
     .lesson-row {
       flex-direction: column;
       align-items: flex-start;

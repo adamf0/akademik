@@ -13,6 +13,7 @@ import type {
 
 export const COURSE_QUERY_TYPES = {
   LIST_PUBLISHED: 'course.list_published',
+  LIST_PUBLISHED_DETAILS: 'course.list_published_details',
   GET_DETAIL_BY_SLUG: 'course.get_detail_by_slug',
   LIST_MANAGEABLE: 'course.list_manageable',
   GET_BANK_ACCOUNT: 'course.get_bank_account',
@@ -31,6 +32,20 @@ export class ListPublishedCoursesHandler
 
   async handle(query: ListPublishedCoursesQuery): Promise<CourseSummary[]> {
     return this.courseRepository.listPublishedCourses(query.filter);
+  }
+}
+
+export interface ListPublishedCourseDetailsQuery extends IRequest<CourseDetail[]> {
+  readonly type: typeof COURSE_QUERY_TYPES.LIST_PUBLISHED_DETAILS;
+}
+
+export class ListPublishedCourseDetailsHandler
+  implements IRequestHandler<ListPublishedCourseDetailsQuery, CourseDetail[]>
+{
+  constructor(private readonly courseRepository: ICourseRepository) {}
+
+  async handle(): Promise<CourseDetail[]> {
+    return this.courseRepository.listPublishedCourseDetails();
   }
 }
 

@@ -5,6 +5,9 @@ import svelte from '@astrojs/svelte';
 
 const allowedDomains = [
   { hostname: 'akademik.fishiden.com', protocol: 'https' },
+  { hostname: 'akademicendekia.com', protocol: 'https' },
+  { hostname: 'akademicendekia.com', protocol: 'http' },
+  { hostname: 'www.akademicendekia.com', protocol: 'https' },
   { hostname: 'localhost', protocol: 'http' },
   { hostname: '127.0.0.1', protocol: 'http' },
 ];

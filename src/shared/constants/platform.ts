@@ -37,7 +37,7 @@ export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
 export const PAYMENT_EXPIRY_HOURS = 24;
 export const PAYMENT_ORDERS_PAGE_SIZE = 10;
 export const PLATFORM_FEE_PERCENT = 10;
-export const PLATFORM_SUPPORT_EMAIL = 'halo@cendekia.id';
+export const PLATFORM_SUPPORT_EMAIL = 'akademicendekia2@gmail.com';
 
 export const PAYOUT_STATUSES = {
   NOT_APPLICABLE: 'NOT_APPLICABLE',

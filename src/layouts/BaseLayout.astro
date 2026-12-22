@@ -2,6 +2,15 @@
 import '@/styles/global.css';
 import Header from '@/components/Header.astro';
 import Footer from '@/components/Footer.astro';
+import {
+  BRAND_NAME,
+  DEFAULT_SITE_OG_IMAGE,
+  serializeJsonLd,
+} from '@/shared/utils/seoGeo';
+import {
+  resolveAbsoluteUrl,
+  resolveSiteOrigin,
+} from '@/shared/utils/sitemapXml';
 
 export interface ImagePreloadItem {
   href: string;
@@ -11,16 +20,46 @@ export interface ImagePreloadItem {
 interface Props {
   title: string;
   description?: string;
+  geoDescription?: string;
+  keywords?: string;
+  author?: string;
+  canonicalUrl?: string;
+  robots?: string;
+  ogType?: string;
+  ogImage?: string;
+  ogImageAlt?: string;
+  jsonLd?: Record<string, unknown> | Array<Record<string, unknown>>;
   hideChrome?: boolean;
   preloadImages?: Array<string | ImagePreloadItem>;
 }
 
 const {
   title,
-  description = 'Cendekia: platform pelatihan video terstruktur, ramah di kantong, berkualitas tinggi, dengan sertifikat resmi untuk mahasiswa, dosen, dan lintas profesi.',
+  description = 'Akademi Cendekia: platform pelatihan video terstruktur, ramah di kantong, berkualitas tinggi, dengan sertifikat resmi untuk mahasiswa, dosen, dan lintas profesi.',
+  geoDescription,
+  keywords,
+  author = BRAND_NAME,
+  canonicalUrl,
+  robots = 'index, follow',
+  ogType = 'website',
+  ogImage = DEFAULT_SITE_OG_IMAGE,
+  ogImageAlt,
+  jsonLd,
   hideChrome = false,
   preloadImages = [],
 } = Astro.props;
+
+const siteOrigin = resolveSiteOrigin(Astro.url);
+const resolvedCanonicalUrl =
+  resolveAbsoluteUrl(canonicalUrl ?? Astro.url.pathname, siteOrigin) ??
+  `${siteOrigin}${Astro.url.pathname}`;
+const resolvedOgImage =
+  resolveAbsoluteUrl(ogImage, siteOrigin) ??
+  `${siteOrigin}${DEFAULT_SITE_OG_IMAGE}`;
+const resolvedOgImageAlt = ogImageAlt?.trim() || `${title} | ${BRAND_NAME}`;
+const fullTitle = `${title} | ${BRAND_NAME}`;
+const sitemapHref = `${siteOrigin}/sitemap.xml`;
+const jsonLdEntries = Array.isArray(jsonLd) ? jsonLd : jsonLd ? [jsonLd] : [];
 
 const uniquePreloadImages = Array.from(
   preloadImages
@@ -48,8 +87,32 @@ const currentPath = Astro.url.pathname;
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>{title} | Cendekia</title>
+    <title>{fullTitle}</title>
     <meta name="description" content={description} />
+    {geoDescription && <meta name="abstract" content={geoDescription} />}
+    {keywords && <meta name="keywords" content={keywords} />}
+    {author && <meta name="author" content={author} />}
+    <meta name="robots" content={robots} />
+    <link rel="canonical" href={resolvedCanonicalUrl} />
+    <link rel="sitemap" type="application/xml" title="Sitemap" href={sitemapHref} />
+    <meta property="og:site_name" content={BRAND_NAME} />
+    <meta property="og:locale" content="id_ID" />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={resolvedCanonicalUrl} />
+    <meta property="og:image" content={resolvedOgImage} />
+    <meta property="og:image:alt" content={resolvedOgImageAlt} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={resolvedOgImage} />
+    <meta name="twitter:image:alt" content={resolvedOgImageAlt} />
+    {
+      jsonLdEntries.map((entry) => (
+        <script type="application/ld+json" set:html={serializeJsonLd(entry)} />
+      ))
+    }
     {
       uniquePreloadImages.map((img) => (
         <link

@@ -29,6 +29,7 @@ export interface CourseLessonEntity {
   durationSeconds: number;
   isFreePreview: boolean;
   sortOrder: number;
+  createdAt?: Date;
 }
 
 export interface CourseModuleEntity {
@@ -60,6 +61,7 @@ export interface CourseSummary {
   effectiveBankAccount: BankAccountConfig | null;
   effectiveBankAccounts: BankAccountConfig[];
   createdAt: Date;
+  updatedAt?: Date;
 }
 
 export interface CourseDetail extends CourseSummary {
@@ -145,6 +147,7 @@ export interface ICourseRepository {
   ): Promise<BankAccountConfig>;
 
   listPublishedCourses(filter: CourseFilterInput): Promise<CourseSummary[]>;
+  listPublishedCourseDetails(): Promise<CourseDetail[]>;
   listCoursesByCreator(creatorId: number | null): Promise<CourseDetail[]>;
   findDetailBySlug(slug: string): Promise<CourseDetail | null>;
   findDetailById(courseId: number): Promise<CourseDetail | null>;

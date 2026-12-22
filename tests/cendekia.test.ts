@@ -72,6 +72,23 @@ import {
   sanitizeSafeHref,
 } from '../src/shared/utils/sanitizeLessonHtml';
 import {
+  buildImagesSitemapXml,
+  buildPagesSitemapXml,
+  buildRobotsTxt,
+  buildSitemapIndexXml,
+  buildVideosSitemapXml,
+  escapeXml,
+  resolveAbsoluteUrl,
+  resolveSiteOrigin,
+} from '../src/shared/utils/sitemapXml';
+import {
+  buildClassroomSeoGeo,
+  buildCourseDetailSeoGeo,
+  buildLandingSeoGeo,
+  serializeJsonLd,
+  toIso8601Duration,
+} from '../src/shared/utils/seoGeo';
+import {
   DEFAULT_COURSE_THUMBNAIL,
   EMAIL_DELIVERY_STATUSES,
   INDONESIAN_BANKS,
@@ -109,6 +126,7 @@ import {
   COURSE_QUERY_TYPES,
   type ListCreatorBankAccountsQuery,
   type ListManageableCoursesQuery,
+  type ListPublishedCourseDetailsQuery,
   type ListPublishedCoursesQuery,
 } from '../src/modules/course/application/CourseQueries';
 import type { CreatorBankAccountEntity } from '../src/modules/course/domain/Course';
@@ -646,7 +664,7 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
     assert.ok(html.includes('10.000'));
     assert.ok(html.includes('110.000'));
     assert.ok(html.includes('/pelatihan/desain-sistem-modular#konfirmasi'));
-    assert.ok(html.includes('mailto:halo@cendekia.id'));
+    assert.ok(html.includes('mailto:akademicendekia2@gmail.com'));
     assert.ok(!html.includes('Chat Admin WhatsApp'));
     assert.ok(!html.includes('wa.me'));
     assert.ok(!html.includes('<script>alert(1)</script>'));
@@ -716,7 +734,7 @@ describe('Reusable Utilities, Security & HTML Invoice Email', () => {
       orderCode: 'CDK-20261214-751D',
       recipientRole: 'ADMIN',
       recipientName: 'Tim Admin Cendekia',
-      recipientEmail: 'halo@cendekia.id',
+      recipientEmail: 'akademicendekia2@gmail.com',
       proofUploaded: true,
       proofUpdated: true,
       proofFileName: 'bukti-bca-<img src=x>.jpg',
@@ -1273,7 +1291,7 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     assert.equal(proofResult.order.paymentProofUrl, `payment-proofs/order-${pendingOrderId}.jpg`);
     assert.equal(proofResult.order.paymentProofNote, 'Transfer dari BCA a.n. Peserta Uji');
     assert.ok(proofResult.order.paymentConfirmedAt instanceof Date);
-    assert.equal(proofResult.adminEmailLog?.recipientEmail, 'halo@cendekia.id');
+    assert.equal(proofResult.adminEmailLog?.recipientEmail, 'akademicendekia2@gmail.com');
     assert.ok(proofResult.adminEmailLog?.subject.includes('Konfirmasi Bukti Transfer'));
     assert.ok(proofResult.adminEmailLog?.htmlBody.includes('resi-bca-awal.jpg'));
     assert.ok(proofResult.adminEmailLog?.htmlBody.includes('104.500'));
@@ -1286,7 +1304,7 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
       proofOriginalFileName: 'resi-bca-revisi.pdf',
       proofNote: 'Pembaruan resi transfer',
     } satisfies SubmitPaymentProofCommand);
-    assert.equal(updatedProofResult.adminEmailLog?.recipientEmail, 'halo@cendekia.id');
+    assert.equal(updatedProofResult.adminEmailLog?.recipientEmail, 'akademicendekia2@gmail.com');
     assert.ok(updatedProofResult.adminEmailLog?.subject.includes('Pembaruan Bukti Transfer'));
     assert.ok(updatedProofResult.adminEmailLog?.htmlBody.includes('resi-bca-revisi.pdf'));
 
@@ -1816,5 +1834,222 @@ describe('Integration — Mediator CQRS End-to-End Flow with MariaDB', () => {
     } satisfies GetCertificateByCodeQuery);
     assert.equal(certAfterSoftDelete?.certificateCode, step2.certificate.certificateCode);
     assert.equal(certAfterSoftDelete?.recipientName, 'Peserta Uji Integrasi');
+
+    const publishedDetailsAfterDelete = await mediator.query<CourseDetail[]>({
+      type: COURSE_QUERY_TYPES.LIST_PUBLISHED_DETAILS,
+    } satisfies ListPublishedCourseDetailsQuery);
+    assert.equal(
+      publishedDetailsAfterDelete.some((c) => c.id === course.id),
+      false
+    );
+  });
+});
+
+describe('Dynamic XML Sitemap & SEO/GEO Metadata Builders', () => {
+  const origin = 'https://akademicendekia.com';
+
+  const samplePaidCourse: CourseDetail = {
+    id: 101,
+    creatorId: 5,
+    creatorName: 'Dr. Asep & Tim <Riset>',
+    creatorProfession: 'Dosen Sistem Informasi',
+    slug: 'publikasi-sinta-2026',
+    title: 'Publikasi Ilmiah Sinta & Scopus',
+    subtitle: 'Panduan menulis artikel ilmiah hingga terbit di jurnal terakreditasi.',
+    description: 'Pelatihan terstruktur mengenai strategi riset, penulisan manuskrip, dan submit jurnal.',
+    levelLabel: 'Menengah',
+    thumbnailUrl: '/uploads/thumbnails/sinta-cover.jpg',
+    pricingType: PRICING_TYPES.PAID,
+    priceIdr: 100000,
+    isPublished: true,
+    deletedAt: null,
+    moduleCount: 1,
+    lessonCount: 3,
+    freePreviewCount: 2,
+    totalDurationSeconds: 1850,
+    effectiveBankAccount: null,
+    effectiveBankAccounts: [],
+    courseBankAccount: null,
+    createdAt: new Date('2026-12-01T08:00:00Z'),
+    updatedAt: new Date('2026-12-20T10:30:00Z'),
+    modules: [
+      {
+        id: 11,
+        courseId: 101,
+        title: 'Strategi Penulisan & Submit',
+        sortOrder: 1,
+        lessons: [
+          {
+            id: 201,
+            moduleId: 11,
+            courseId: 101,
+            title: 'Preview Gratis: Anatomi Artikel',
+            summary: '<p>Membedah struktur <strong>IMRAD</strong> &amp; abstrak.</p>',
+            videoUrl: '/uploads/videos/preview-free.mp4',
+            durationSeconds: 420,
+            isFreePreview: true,
+            sortOrder: 1,
+            createdAt: new Date('2026-12-02T08:00:00Z'),
+          },
+          {
+            id: 202,
+            moduleId: 11,
+            courseId: 101,
+            title: 'Preview YouTube: Cek Jurnal Sinta',
+            summary: '<p>Cara memeriksa akreditasi jurnal.</p>',
+            videoUrl: 'https://youtu.be/dQw4w9WgXcQ',
+            durationSeconds: 310,
+            isFreePreview: true,
+            sortOrder: 2,
+            createdAt: new Date('2026-12-03T08:00:00Z'),
+          },
+          {
+            id: 203,
+            moduleId: 11,
+            courseId: 101,
+            title: 'Materi Berbayar: Revisi Reviewer',
+            summary: '<p>Teknik menjawab catatan reviewer dengan tepat.</p>',
+            videoUrl: '/uploads/videos/secret-paid-lesson.mp4',
+            durationSeconds: 1120,
+            isFreePreview: false,
+            sortOrder: 3,
+            createdAt: new Date('2026-12-04T08:00:00Z'),
+          },
+        ],
+      },
+    ],
+  };
+
+  const sampleDeletedCourse: CourseDetail = {
+    ...samplePaidCourse,
+    id: 102,
+    slug: 'arsip-rahasia',
+    title: 'Kelas Arsip',
+    deletedAt: new Date('2026-12-15T00:00:00Z'),
+  };
+
+  const sampleDraftCourse: CourseDetail = {
+    ...samplePaidCourse,
+    id: 103,
+    slug: 'draft-belum-tayang',
+    title: 'Kelas Draft',
+    isPublished: false,
+  };
+
+  it('resolves canonical site origin and blocks private or unsafe asset URLs', () => {
+    assert.equal(
+      resolveSiteOrigin(new URL('http://127.0.0.1:4322/sitemap.xml'), 'https://akademicendekia.com/'),
+      'https://akademicendekia.com'
+    );
+    assert.equal(
+      resolveSiteOrigin(new URL('https://akademicendekia.com/sitemap.xml'), 'http://localhost:4321'),
+      'https://akademicendekia.com'
+    );
+    assert.equal(resolveAbsoluteUrl('/storage/payment-proofs/secret.jpg', origin), null);
+    assert.equal(resolveAbsoluteUrl('/api/orders/12/proof', origin), null);
+    assert.equal(resolveAbsoluteUrl('javascript:alert(1)', origin), null);
+    assert.equal(
+      resolveAbsoluteUrl('/uploads/thumbnails/a.jpg', origin),
+      'https://akademicendekia.com/uploads/thumbnails/a.jpg'
+    );
+    assert.equal(escapeXml(`A & B <C> "D" 'E'`), 'A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;');
+  });
+
+  it('generates valid dynamic XML sitemaps for index, pages, images, videos, and robots.txt', () => {
+    const courses = [samplePaidCourse, sampleDeletedCourse, sampleDraftCourse];
+
+    const indexXml = buildSitemapIndexXml(origin, [
+      { path: '/sitemap-pages.xml', lastModified: samplePaidCourse.updatedAt },
+      { path: '/sitemap-images.xml', lastModified: samplePaidCourse.updatedAt },
+      { path: '/sitemap-videos.xml', lastModified: samplePaidCourse.updatedAt },
+    ]);
+    assert.ok(indexXml.includes('<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'));
+    assert.ok(indexXml.includes('<loc>https://akademicendekia.com/sitemap-pages.xml</loc>'));
+    assert.ok(indexXml.includes('<loc>https://akademicendekia.com/sitemap-images.xml</loc>'));
+    assert.ok(indexXml.includes('<loc>https://akademicendekia.com/sitemap-videos.xml</loc>'));
+    assert.ok(indexXml.includes('<lastmod>2026-12-20T10:30:00Z</lastmod>'));
+
+    const pagesXml = buildPagesSitemapXml(origin, courses);
+    assert.ok(pagesXml.includes('<loc>https://akademicendekia.com/</loc>'));
+    assert.ok(pagesXml.includes('<loc>https://akademicendekia.com/pelatihan/publikasi-sinta-2026</loc>'));
+    assert.ok(pagesXml.includes('<loc>https://akademicendekia.com/belajar/publikasi-sinta-2026</loc>'));
+    assert.ok(!pagesXml.includes('arsip-rahasia'));
+    assert.ok(!pagesXml.includes('draft-belum-tayang'));
+    assert.ok(!pagesXml.includes('/studio'));
+
+    const imagesXml = buildImagesSitemapXml(origin, courses, [
+      {
+        path: '/images/illustrations/hero-learner-hexagon.jpg',
+        title: 'Hero Akademi Cendekia',
+        caption: 'Belajar mandiri terstruktur',
+      },
+    ]);
+    assert.ok(imagesXml.includes('xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'));
+    assert.ok(imagesXml.includes('<image:loc>https://akademicendekia.com/images/illustrations/hero-learner-hexagon.jpg</image:loc>'));
+    assert.ok(imagesXml.includes('<image:loc>https://akademicendekia.com/uploads/thumbnails/sinta-cover.jpg</image:loc>'));
+    assert.ok(!imagesXml.includes('arsip-rahasia'));
+
+    const videosXml = buildVideosSitemapXml(origin, courses);
+    assert.ok(videosXml.includes('xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"'));
+    assert.ok(videosXml.includes('<loc>https://akademicendekia.com/belajar/publikasi-sinta-2026</loc>'));
+    assert.ok(videosXml.includes('<video:content_loc>https://akademicendekia.com/uploads/videos/preview-free.mp4</video:content_loc>'));
+    assert.ok(videosXml.includes('<video:requires_subscription>no</video:requires_subscription>'));
+    assert.ok(videosXml.includes('<video:player_loc>https://www.youtube.com/embed/dQw4w9WgXcQ</video:player_loc>'));
+    assert.ok(!videosXml.includes('secret-paid-lesson.mp4'));
+    assert.ok(videosXml.includes('<video:player_loc>https://akademicendekia.com/belajar/publikasi-sinta-2026?lesson=203</video:player_loc>'));
+    assert.ok(videosXml.includes('<video:requires_subscription>yes</video:requires_subscription>'));
+    assert.ok(videosXml.includes('Dr. Asep &amp; Tim &lt;Riset&gt;'));
+
+    const robots = buildRobotsTxt(origin);
+    assert.ok(robots.includes('Sitemap: https://akademicendekia.com/sitemap.xml'));
+    assert.ok(robots.includes('Disallow: /api/'));
+    assert.ok(robots.includes('Disallow: /studio'));
+    assert.ok(robots.includes('User-agent: GPTBot'));
+    assert.ok(robots.includes('User-agent: PerplexityBot'));
+  });
+
+  it('builds grounded SEO & GEO descriptions and safe JSON-LD for /pelatihan/* and /belajar/*', () => {
+    assert.equal(toIso8601Duration(3725), 'PT1H2M5S');
+    assert.equal(toIso8601Duration(0), 'PT0S');
+
+    const detailSeo = buildCourseDetailSeoGeo(samplePaidCourse, origin);
+    assert.ok(detailSeo.seoDescription.length <= 160);
+    assert.ok(detailSeo.seoDescription.includes('Publikasi Ilmiah Sinta & Scopus'));
+    assert.ok(detailSeo.geoDescription.includes('10%'));
+    assert.ok(detailSeo.geoDescription.includes('110.000'));
+    assert.equal(detailSeo.canonicalUrl, 'https://akademicendekia.com/pelatihan/publikasi-sinta-2026');
+    assert.ok(detailSeo.robots.startsWith('index, follow'));
+    assert.ok(detailSeo.geoKeyFacts.length >= 6);
+    assert.equal(detailSeo.geoFaqItems.length, 4);
+    assert.equal(detailSeo.jsonLd.length, 3);
+    assert.equal(detailSeo.jsonLd[0]['@type'], 'Course');
+    assert.equal(detailSeo.jsonLd[1]['@type'], 'BreadcrumbList');
+    assert.equal(detailSeo.jsonLd[2]['@type'], 'FAQPage');
+
+    const classroomSeo = buildClassroomSeoGeo(
+      samplePaidCourse,
+      origin,
+      samplePaidCourse.modules[0].lessons[0]
+    );
+    assert.ok(classroomSeo.seoDescription.length <= 160);
+    assert.ok(classroomSeo.seoDescription.includes('Preview Gratis: Anatomi Artikel'));
+    assert.ok(classroomSeo.geoDescription.includes('Akademi Cendekia'));
+    assert.equal(classroomSeo.canonicalUrl, 'https://akademicendekia.com/belajar/publikasi-sinta-2026');
+    assert.equal(classroomSeo.jsonLd[0]['@type'], 'LearningResource');
+    const serializedClassroomLd = serializeJsonLd(classroomSeo.jsonLd);
+    assert.ok(!serializedClassroomLd.includes('secret-paid-lesson.mp4'));
+    assert.ok(serializedClassroomLd.includes('preview-free.mp4'));
+    assert.ok(!serializedClassroomLd.includes('<Riset>'));
+    assert.ok(serializedClassroomLd.includes('\\u003cRiset\\u003e'));
+
+    const archivedSeo = buildCourseDetailSeoGeo(sampleDeletedCourse, origin);
+    assert.equal(archivedSeo.robots, 'noindex, nofollow');
+
+    const landingSeo = buildLandingSeoGeo(origin, [samplePaidCourse], [
+      { question: 'Apakah ada sertifikat?', answer: 'Ya, sertifikat resmi berkode unik.' },
+    ]);
+    assert.equal(landingSeo.canonicalUrl, origin);
+    assert.equal(landingSeo.jsonLd.length, 4);
+    assert.ok(!serializeJsonLd({ x: '</script><script>alert(1)</script>' }).includes('</script>'));
   });
 });

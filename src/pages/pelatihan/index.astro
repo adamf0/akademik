@@ -38,7 +38,12 @@ const catalogPreloadImages = courses.map((course, idx) => ({
 }));
 ---
 
-<BaseLayout title="Katalog Pelatihan" preloadImages={catalogPreloadImages}>
+<BaseLayout
+  title="Katalog Pelatihan"
+  description="Jelajahi katalog pelatihan video mandiri terstruktur di Akademi Cendekia, mulai dari kelas gratis hingga kelas berbayar dengan preview gratis dan sertifikat resmi."
+  robots="noindex, nofollow"
+  preloadImages={catalogPreloadImages}
+>
   <section class="page-head arch-section">
     <div class="container arch-frame head-inner">
       <p class="mono head-kicker">Katalog Pelatihan Video</p>

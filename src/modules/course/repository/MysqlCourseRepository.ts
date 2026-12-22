@@ -50,6 +50,7 @@ interface CourseRow extends RowDataPacket {
   free_preview_count: number;
   total_duration_seconds: number;
   created_at: Date;
+  updated_at: Date;
 }
 
 interface ModuleRow extends RowDataPacket {
@@ -69,6 +70,7 @@ interface LessonRow extends RowDataPacket {
   duration_seconds: number;
   is_free_preview: number;
   sort_order: number;
+  created_at?: Date;
 }
 
 const COURSE_BASE_SELECT = `
@@ -94,7 +96,8 @@ const COURSE_BASE_SELECT = `
     (SELECT COUNT(*) FROM course_lessons l WHERE l.course_id = c.id) AS lesson_count,
     (SELECT COUNT(*) FROM course_lessons l WHERE l.course_id = c.id AND l.is_free_preview = 1) AS free_preview_count,
     COALESCE((SELECT SUM(l.duration_seconds) FROM course_lessons l WHERE l.course_id = c.id), 0) AS total_duration_seconds,
-    c.created_at
+    c.created_at,
+    c.updated_at
   FROM courses c
   INNER JOIN users u ON u.id = c.creator_id
 `;
@@ -149,6 +152,7 @@ function mapCourseSummary(
     effectiveBankAccount: effectiveBankAccounts[0] ?? null,
     effectiveBankAccounts,
     createdAt: new Date(row.created_at),
+    updatedAt: row.updated_at ? new Date(row.updated_at) : new Date(row.created_at),
   };
 }
 
@@ -163,6 +167,7 @@ function mapLessonRow(row: LessonRow): CourseLessonEntity {
     durationSeconds: Number(row.duration_seconds),
     isFreePreview: Boolean(row.is_free_preview),
     sortOrder: Number(row.sort_order),
+    ...(row.created_at ? { createdAt: new Date(row.created_at) } : {}),
   };
 }
 
@@ -376,6 +381,67 @@ export class MysqlCourseRepository implements ICourseRepository {
     const [rows] = await this.db.query<CourseRow[]>(sql, params);
     const platformBanks = await this.listPlatformBankAccounts();
     return rows.map((row) => mapCourseSummary(row, platformBanks));
+  }
+
+  async listPublishedCourseDetails(): Promise<CourseDetail[]> {
+    const [rows] = await this.db.query<CourseRow[]>(
+      `${COURSE_BASE_SELECT}
+       WHERE c.is_published = 1 AND c.deleted_at IS NULL
+       ORDER BY c.updated_at DESC, c.id DESC`
+    );
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const courseIds = rows.map((row) => Number(row.id));
+    const placeholders = courseIds.map(() => '?').join(', ');
+
+    const [[moduleRows], [lessonRows], platformBanks] = await Promise.all([
+      this.db.query<ModuleRow[]>(
+        `SELECT id, course_id, title, sort_order
+         FROM course_modules
+         WHERE course_id IN (${placeholders})
+         ORDER BY course_id ASC, sort_order ASC, id ASC`,
+        courseIds
+      ),
+      this.db.query<LessonRow[]>(
+        `SELECT id, module_id, course_id, title, summary, video_url, duration_seconds, is_free_preview, sort_order, created_at
+         FROM course_lessons
+         WHERE course_id IN (${placeholders})
+         ORDER BY course_id ASC, sort_order ASC, id ASC`,
+        courseIds
+      ),
+      this.listPlatformBankAccounts(),
+    ]);
+
+    const lessonsByModule = new Map<number, CourseLessonEntity[]>();
+    for (const lessonRow of lessonRows) {
+      const lesson = mapLessonRow(lessonRow);
+      const bucket = lessonsByModule.get(lesson.moduleId) ?? [];
+      bucket.push(lesson);
+      lessonsByModule.set(lesson.moduleId, bucket);
+    }
+
+    const modulesByCourse = new Map<number, CourseModuleEntity[]>();
+    for (const moduleRow of moduleRows) {
+      const courseId = Number(moduleRow.course_id);
+      const bucket = modulesByCourse.get(courseId) ?? [];
+      bucket.push({
+        id: Number(moduleRow.id),
+        courseId,
+        title: moduleRow.title,
+        sortOrder: Number(moduleRow.sort_order),
+        lessons: lessonsByModule.get(Number(moduleRow.id)) ?? [],
+      });
+      modulesByCourse.set(courseId, bucket);
+    }
+
+    return rows.map((row) => ({
+      ...mapCourseSummary(row, platformBanks),
+      description: row.description,
+      courseBankAccount: extractCourseBank(row),
+      modules: modulesByCourse.get(Number(row.id)) ?? [],
+    }));
   }
 
   async listCoursesByCreator(creatorId: number | null): Promise<CourseDetail[]> {
@@ -702,7 +768,7 @@ export class MysqlCourseRepository implements ICourseRepository {
     }
 
     const [lessonRows] = await this.db.query<LessonRow[]>(
-      `SELECT id, module_id, course_id, title, summary, video_url, duration_seconds, is_free_preview, sort_order
+      `SELECT id, module_id, course_id, title, summary, video_url, duration_seconds, is_free_preview, sort_order, created_at
        FROM course_lessons
        WHERE course_id = ?
        ORDER BY sort_order ASC, id ASC`,

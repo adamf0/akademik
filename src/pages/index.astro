@@ -10,6 +10,8 @@ import {
 } from '@/modules/course/application/CourseQueries';
 import type { CourseSummary } from '@/modules/course/domain/Course';
 import { PRICING_TYPES } from '@/shared/constants/platform';
+import { buildLandingSeoGeo } from '@/shared/utils/seoGeo';
+import { resolveSiteOrigin } from '@/shared/utils/sitemapXml';
 
 const courses = await getMediator().query<CourseSummary[]>({
   type: COURSE_QUERY_TYPES.LIST_PUBLISHED,
@@ -170,10 +172,23 @@ const landingPreloadImages = [
     .map((step) => ({ href: step.image, priority: 'low' as const })),
   { href: '/images/illustrations/landing-faq-consultation.jpg', priority: 'low' as const },
 ];
+
+const siteOrigin = resolveSiteOrigin(Astro.url);
+const landingSeo = buildLandingSeoGeo(siteOrigin, courses, faqItems);
 ---
 
 <BaseLayout
-  title="Pelatihan Video Terstruktur untuk Semua Kalangan"
+  title={landingSeo.title}
+  description={landingSeo.seoDescription}
+  geoDescription={landingSeo.geoDescription}
+  keywords={landingSeo.keywords}
+  author={landingSeo.author}
+  canonicalUrl={landingSeo.canonicalUrl}
+  robots={landingSeo.robots}
+  ogType={landingSeo.ogType}
+  ogImage={landingSeo.ogImage}
+  ogImageAlt={landingSeo.ogImageAlt}
+  jsonLd={landingSeo.jsonLd}
   preloadImages={landingPreloadImages}
 >
   <!-- Section 1: Monumental Swiss-Editorial Hero + Interactive Expanding Strip Gallery -->
